@@ -27,3 +27,7 @@ fi
 echo "Installed standalone BoringCapture to : $BIN_PATH"
 echo "Desktop launcher installed to         : $APP_DIR/boringcapture.desktop"
 echo "Run diagnostics anytime with          : $BIN_PATH --doctor"
+case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) echo "Note: Add $BIN_DIR to your PATH to run 'boringcapture' from any terminal." ;;
+esac

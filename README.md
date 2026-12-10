@@ -10,6 +10,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/getboring/BoringCapture/actions/workflows/ci.yml"><img src="https://github.com/getboring/BoringCapture/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/getboring/BoringCapture/releases/latest"><img src="https://img.shields.io/github/v/release/getboring/BoringCapture?color=22c55e" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%7C%20X11)-blue.svg" alt="Linux" />
   <img src="https://img.shields.io/badge/stack-GTK4%20%7C%20Libadwaita%20%7C%20GStreamer%20%7C%20PipeWire-06b6d4.svg" alt="GTK4 GStreamer PipeWire" />
