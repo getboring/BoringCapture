@@ -1,0 +1,42 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=BoringCapture
+GenericName=Live HDMI Capture Hub
+Comment=Standalone GPU-accelerated HDMI capture viewer, PipeWire virtual camera/mic hub, instant replay & recorder
+Exec=__BIN_PATH__
+Icon=boringcapture
+Terminal=false
+Categories=AudioVideo;Video;TV;
+Keywords=BoringCapture;HDMI;Capture;MS2109;MS2130;Webcam;Virtual;TV;Console;Video;
+StartupNotify=true
+StartupWMClass=io.github.getboring.BoringCapture
+Actions=mode-1080p30;mode-720p60;live-hub;borderless-pip;video-only;calibrate-only;stop;
+
+[Desktop Action mode-1080p30]
+Name=Open 1080p30 + Audio
+Exec=__BIN_PATH__ --replace --mode 1080p30 --audio
+
+[Desktop Action mode-720p60]
+Name=Open 720p60 + Audio (Smooth)
+Exec=__BIN_PATH__ --replace --mode 720p60 --audio
+
+[Desktop Action live-hub]
+Name=Open Live HDMI Hub (Virtual Cam + Mic)
+Exec=__BIN_PATH__ --replace --mode 1080p30 --audio --virtual-cam
+
+[Desktop Action borderless-pip]
+Name=Open Borderless PiP
+Exec=__BIN_PATH__ --replace --mode 1080p30 --audio --borderless
+
+[Desktop Action video-only]
+Name=Open Muted (Video Only)
+Exec=__BIN_PATH__ --replace --no-audio
+
+[Desktop Action calibrate-only]
+Name=Calibrate Colors Only (Neutral)
+Exec=__BIN_PATH__ --calibrate-only --profile neutral
+
+[Desktop Action stop]
+Name=Stop BoringCapture
+Exec=__BIN_PATH__ --stop

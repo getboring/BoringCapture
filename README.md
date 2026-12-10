@@ -1,0 +1,128 @@
+<p align="center">
+  <img src="assets/boringcapture.svg" alt="BoringCapture" width="112" />
+</p>
+
+<h1 align="center">BoringCapture</h1>
+
+<p align="center">
+  <strong>Standalone native Linux HDMI capture viewer &amp; zero-sudo PipeWire Virtual Camera / Mic Hub.</strong><br/>
+  Built with GTK4, Libadwaita, and hardware-accelerated GStreamer VA-API — zero OBS, zero <code>pip</code> packages, zero <code>sudo</code>.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%7C%20X11)-blue.svg" alt="Linux" />
+  <img src="https://img.shields.io/badge/stack-GTK4%20%7C%20Libadwaita%20%7C%20GStreamer%20%7C%20PipeWire-06b6d4.svg" alt="GTK4 GStreamer PipeWire" />
+</p>
+
+---
+
+## Why BoringCapture?
+
+Plug in any USB HDMI capture card (MacroSilicon MS2109 / MS2130, Elgato, Genki ShadowCast, UVC camera/console adapters) and view your source in a crisp, low-latency native window — **without locking out every other app on your PC**.
+
+With one click on **Share (`V`)**, BoringCapture publishes your color-calibrated HDMI video and stereo audio directly into PipeWire as **`BoringCapture Camera`** and **`BoringCapture Mic`** — no `sudo`, no `v4l2loopback` kernel module required — so Chrome, Google Meet, Zoom, Discord, OBS, or local AI tools can use the feed at the exact same time you watch it.
+
+## Key Features
+
+- **Zero-Sudo Live HDMI Hub (`V`):** Exposes `BoringCapture Camera` (`Video/Source`, role `Camera`) and `BoringCapture Mic` (`Audio/Source`) natively in PipeWire (+ automatic `v4l2loopback` mirroring if loaded). Muting local speakers (`M`) keeps the Virtual Mic live.
+- **Hardware VA-API Decode + Stride-Safe CPU Fallback:** AMD/Intel `vajpegdec ! vapostproc` hardware MJPEG decode with automatic CPU fallback for raw `YUYV`/`NV12` and non-64px-aligned resolutions (`720×480`, `1360×768`).
+- **24/7 Always-On Stability:**
+  - **Smart Idle Eco-Mode:** Drops ~98% of pre-decode frames on `No Signal` and wakes back to full framerate on the very first live frame (`<33 ms`).
+  - **Zero-Leak Hotplug & `EBUSY` Recovery:** Bounded `RecoveryBackoff` (`3s → 6s → 12s`), zero DRM FD leaks across reconnects, clean `SIGTERM` MP4 finalization, direct MS2109 `/dev/hidraw` chip probe, and `boringcapture --doctor`.
+- **30-Second Instant Replay (`C`) & Single-Decode Recording (`R`):** Rolling compressed MJPEG RAM ring buffer (`≤ 120 MB`) + hardware `vah264enc` H.264 + AAC MP4 recording.
+- **Universal Source & Viewing Toolkit:**
+  - Pure-kernel `VIDIOC_ENUM_*` V4L2 discovery & multi-card switcher (no `v4l2-ctl` needed).
+  - Live hardware V4L2 ProcAmp sliders + `Neutral` / `Pro` / `Stock` presets.
+  - Native `Gst.DeviceMonitor` Audio Output Sink Picker, `300%` boost, `60/120 Hz` Anti-Hum notch filter, and A/V Sync delay.
+  - **Borderless PiP (`Alt+B`)**, Aspect (`Fit` / `Fill` / `4:3` / `16:9`), Rotation (`0°–270°`), Deinterlace (`480i`/`1080i`), **Telemetry HUD (`I`)**.
+  - **Native PNG Screenshots (`S`)** + clipboard copy and **1-Click On-Screen QR Code Scanner (`X`)** via GStreamer `zbar` — works in every capture mode (`MJPG`, `YUYV`, `NV12`).
+  - Optional **ADB Remote Mode (`T`)** when an Android TV / Portal TV device is connected over USB.
+
+## Standalone Architecture
+
+BoringCapture is a single self-contained Python script (`boringcapture.py`) relying only on standard Linux desktop system libraries (`GTK4`, `Libadwaita`, `GStreamer`, `PipeWire`):
+
+- **Zero `pip` packages** (no Pillow, OpenCV, pyzbar, or pyserial)
+- **Zero external CLI tools** (no `ffmpeg`, `ffplay`, `v4l2-ctl`, `wl-copy`, `xdg-open`, `pw-dump`, `pactl`, or `gst-inspect-1.0`)
+
+## Quick Install
+
+```bash
+git clone https://github.com/getboring/BoringCapture.git
+cd BoringCapture
+./install.sh
+```
+
+`install.sh` copies a completely standalone executable to `~/.local/bin/boringcapture` along with the desktop launcher (`~/.local/share/applications/boringcapture.desktop`) and SVG icon.
+
+To uninstall cleanly:
+```bash
+./uninstall.sh
+```
+
+## System Requirements (Ubuntu / Debian)
+
+Ubuntu Desktop (GNOME + PipeWire) ships with almost everything out of the box. On minimal installs:
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gst-plugins-base-1.0 \
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
+  gstreamer1.0-pipewire gstreamer1.0-vaapi
+```
+
+### Optional: MS2109 USB Audio Stability Udev Rule
+
+MacroSilicon MS2109 (`534d:2109`) capture sticks can stall their USB audio endpoint if Linux USB autosuspend kicks in. Install the included udev rule once to keep `power/control=on` across reboots and grant desktop-session `/dev/hidraw` access:
+
+```bash
+sudo cp udev/70-ms2109.rules /etc/udev/rules.d/70-ms2109.rules && \
+  sudo udevadm control --reload-rules && \
+  sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=534d --attr-match=idProduct=2109 && \
+  sudo udevadm trigger --subsystem-match=hidraw
+```
+
+## Keyboard Shortcuts
+
+| Key | Action |
+| :--- | :--- |
+| `V` | Toggle **Live HDMI Hub** (PipeWire Virtual Camera + Virtual Mic) |
+| `C` | **Instant Replay** — save the last 30 seconds to MP4 |
+| `R` | Start / stop hardware H.264 + AAC **MP4 recording** |
+| `S` | **Screenshot** full-res PNG + copy to clipboard |
+| `X` | **Scan QR code** on the live HDMI screen (+ copy / open link) |
+| `F` / `F11` | Toggle fullscreen (double-click video also works) |
+| `Alt+B` | Toggle **Borderless Picture-in-Picture** mode |
+| `I` | Toggle **Live Telemetry HUD** |
+| `1` / `2` | Switch `1080p30` / `720p60` |
+| `M` | Mute / unmute local speakers (keeps Virtual Mic live when Hub is ON) |
+| `T` | Toggle optional ADB keyboard remote (when an ADB device is connected) |
+| `Q` | Quit cleanly (finalizes any active recording) |
+
+## CLI & Diagnostics
+
+```bash
+boringcapture --doctor                         # Full in-process hardware, USB, HID, ALSA, PipeWire & GStreamer report
+boringcapture --mode 720p60 --virtual-cam      # Launch straight into 720p60 Live HDMI Hub
+boringcapture --borderless --hud               # Launch as borderless PiP with Telemetry HUD
+boringcapture --calibrate-only --profile neutral
+boringcapture --stop                           # Gracefully stop any running instance
+```
+
+## Running Tests
+
+```bash
+python3 tests/test_ci.py             # Headless CI checks (AST independence, CLI, RecoveryBackoff)
+python3 tests/test_hardware_e2e.py   # Full 11-point live hardware E2E suite (requires connected capture card)
+```
+
+## Acknowledgments
+
+BoringCapture is licensed under the [MIT License](LICENSE). Design patterns and Linux hardware insights were adapted from these MIT-licensed open-source projects:
+
+- [D35P4C1T0/capture-view](https://github.com/D35P4C1T0/capture-view) (V4L2 mode discovery, virtual camera/mic workflow, `--doctor`, borderless PiP & telemetry HUD)
+- [SaltedByte/TackleCast](https://github.com/SaltedByte/TackleCast) (bounded `RecoveryBackoff`, audio sink picker, USB telemetry)
+- [TyRaS-SW/MPV-SW-Capture](https://github.com/TyRaS-SW/MPV-SW-Capture) (instant clips, audio boost & clipping warning, aspect presets)
+- [Diclo-fenac/ps2-linux-capture](https://github.com/Diclo-fenac/ps2-linux-capture) (MS2109 Linux 60/120 Hz anti-hum DSP, 4:3 + deinterlace)
+- [canwdev/web-mediadevices-player](https://github.com/canwdev/web-mediadevices-player) (live video-frame QR code scanning)
+- [loicyhuel/ms210x-tools](https://github.com/loicyhuel/ms210x-tools) (MS2109 `/dev/hidraw` XDATA chip probe)

@@ -1,0 +1,15 @@
+# MacroSilicon MS2109 (534d:2109) Linux stability & user-session HID access rules
+# Prevents USB autosuspend from stalling the MS2109 USB audio endpoint and grants
+# active desktop session access to /dev/hidraw for chip telemetry.
+#
+# Install & apply immediately:
+#   sudo cp udev/70-ms2109.rules /etc/udev/rules.d/70-ms2109.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=534d --attr-match=idProduct=2109 && sudo udevadm trigger --subsystem-match=hidraw
+
+# 1. Disable USB autosuspend on the USB device itself
+ACTION=="add|change|bind", SUBSYSTEM=="usb", ATTR{idVendor}=="534d", ATTR{idProduct}=="2109", TEST=="power/control", ATTR{power/control}="on"
+
+# 2. Re-disable USB autosuspend AFTER uvcvideo binds (uvc_probe() calls usb_enable_autosuspend on boot)
+ACTION=="add|change|bind", SUBSYSTEM=="usb", DRIVER=="uvcvideo", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TEST=="../power/control", ATTR{../power/control}="on"
+
+# 3. Grant active desktop session access to the MS2109 HID interface (sorts before 73-seat-late.rules)
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TAG+="uaccess"

@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.bak.py
+*.mp4
+*.png
+.DS_Store
+.pytest_cache/
