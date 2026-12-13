@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 
 BIN_PATH="${XDG_BIN_HOME:-$HOME/.local/bin}/boringcapture"

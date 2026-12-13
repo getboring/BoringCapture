@@ -1,8 +1,8 @@
 __pycache__/
 *.py[cod]
 *.bak.py
-*.mp4
-*.png
-!docs/screenshot.png
+*.tmp
+dist/
+build/
+*.egg-info/
 .DS_Store
-.pytest_cache/

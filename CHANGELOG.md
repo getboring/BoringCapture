@@ -2,6 +2,14 @@
 
 All notable changes to **BoringCapture** are documented here.
 
+## [1.1.0] - 2026-12-13
+### Added
+- **100% GPL-Free & `libgstlibav`-Free Codec Ladder:** Removed `x264enc` (`GPL`) and `avenc_aac` (`libgstlibav.so` → GPL `libavcodec`/`libx264`). Recording and 30s Instant Replay now use a runtime-verified 4-tier permissive ladder (**VA-API/NVENC/V4L2 H.264** → **Cisco OpenH264 (`BSD`)** → **VP8 Realtime (`LGPL`/`BSD`)** → **Zero-CPU Lossless MJPEG Passthrough (`LGPL`)**) paired with direct **`opusenc`** (`gstreamer1.0-plugins-base`, `BSD-3-Clause` `libopus`).
+- **Commercial Royalty-Free Codec Policy (`--codec-policy royalty-free`):** Locks recordings strictly to royalty-free `VP8`/`MJPEG` + `Opus` (`.mkv`) for commercial/enterprise deployments.
+- **Modular `boringcapture/` Package + Single-File `zipapp` Builder:** Split the monolith into clean, GTK-decoupled subpackages (`hal/`, `media/`, `ui/`, `config`, `recovery`, `gi_env`, `cli`) with PEP 621 `pyproject.toml` and `scripts/build_single_file.py` producing standalone `dist/boringcapture`.
+- **Enterprise Config & Diagnostics:** XDG-compliant config/state paths (`$XDG_CONFIG_HOME`, `$XDG_STATE_HOME` rotating ring log), `schema_version: 2` settings migration with unknown-key preservation, `--no-config`, `--output-dir`, `--log-file`, and `--doctor --json`.
+- **Corporate OSPO Legal & Governance Docs:** Added `SPDX-License-Identifier: MIT` headers across all source files, `THIRD_PARTY_NOTICES.md`, `docs/DEPENDENCIES.md`, `SECURITY.md`, and automated zero-GPL/lazy-GI enforcement in `tests/test_ci.py`.
+
 ## [1.0.1] - 2026-12-13
 ### Added
 - **Automatic Screen-Sleep / Dimming Inhibitor:** Prevents desktop idle/screen lock while live HDMI video is actively playing via GTK4 `app.inhibit()` (with `org.freedesktop.ScreenSaver` D-Bus fallback), automatically releasing on `No Signal`, disconnect, or exit.

@@ -13,36 +13,69 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_PATH = os.path.join(ROOT, "boringcapture.py")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("boringcapture", APP_PATH)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """Return a namespace exposing the BoringCapture package API for E2E verification."""
+    import types
+    import boringcapture
+    from boringcapture import config, gi_env
+    from boringcapture.cli import parse_args
+    from boringcapture.hal.v4l2 import discover_capture_cards, set_procamp
+    from boringcapture.media.snapshot import scan_qr_from_bgra
+    from boringcapture.recovery import stop_existing_instances
+
+    ns = types.SimpleNamespace()
+    ns.PROFILES = boringcapture.PROFILES
+    ns.SCREENSHOT_DIR = config.get_screenshot_dir()
+    ns.RECORD_DIR = config.get_record_dir()
+    ns.discover_capture_cards = discover_capture_cards
+    ns.set_procamp = set_procamp
+    ns.scan_qr_from_bgra = scan_qr_from_bgra
+    ns.stop_existing_instances = stop_existing_instances
+    ns.parse_args = parse_args
+    ns.config = config
+
+    def _ensure_gui_libs():
+        gi_env.apply_display_env_defaults()
+        adw, gdk, gio, glib, gst, gtk = gi_env.ensure_gui_libs()
+        from boringcapture.ui.window import BoringCaptureWindow
+        ns.Adw, ns.Gdk, ns.Gio, ns.GLib, ns.Gst, ns.Gtk = adw, gdk, gio, glib, gst, gtk
+        ns.BoringCaptureWindow = BoringCaptureWindow
+
+    ns._ensure_gui_libs = _ensure_gui_libs
+    return ns
 
 
 def check_standalone_independence():
-    """Verify via AST that code never imports PIL or invokes wl-copy/xdg-open/pw-dump/gst-inspect/ffmpeg/v4l2-ctl."""
+    """Verify via AST across the entire package that code never uses forbidden deps or GPL codecs."""
     import ast
-    src = open(APP_PATH, "r", encoding="utf-8").read()
-    tree = ast.parse(src)
     forbidden_imports = {"PIL", "cv2", "pyzbar", "pyserial"}
     forbidden_bins = {"wl-copy", "xdg-open", "pw-dump", "gst-inspect-1.0", "ffplay", "ffmpeg", "v4l2-ctl", "pactl"}
+    forbidden_gst = {"x264enc", "avenc_aac"}
     bad = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                if a.name.split(".")[0] in forbidden_imports:
-                    bad.append(f"import:{a.name}")
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module.split(".")[0] in forbidden_imports:
-                bad.append(f"from:{node.module}")
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.value in forbidden_bins:
-                bad.append(f"bin:{node.value}")
-    assert not bad, f"Found forbidden external dependencies in boringcapture.py AST: {bad}"
-    print("[PASS] 1. Standalone AST independence audit (0 external CLI/pip deps)")
+    py_files = sorted(glob.glob(os.path.join(ROOT, "boringcapture", "**", "*.py"), recursive=True)) + [APP_PATH]
+    for path in py_files:
+        src = open(path, "r", encoding="utf-8").read()
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name.split(".")[0] in forbidden_imports:
+                        bad.append(f"import:{a.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.split(".")[0] in forbidden_imports:
+                    bad.append(f"from:{node.module}")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value in forbidden_bins:
+                    bad.append(f"bin:{node.value}")
+                for g in forbidden_gst:
+                    if g in node.value:
+                        bad.append(f"gst:{g}")
+    assert not bad, f"Found forbidden external/GPL dependencies in AST: {bad}"
+    print("[PASS] 1. Standalone AST independence & zero-GPL audit (0 external CLI/pip/GPL deps)")
 
 
 def count_dri_fds():
@@ -149,16 +182,18 @@ def check_zbar_bgra(hc):
 def test_sigterm_finalizes_mp4(hc):
     """Prove SIGTERM (hdmi-view --stop) while recording cleanly writes a valid MP4 moov atom."""
     os.makedirs(hc.RECORD_DIR, exist_ok=True)
-    before = set(glob.glob(os.path.join(hc.RECORD_DIR, "*.mp4")))
+    before = set(glob.glob(os.path.join(hc.RECORD_DIR, "*.mp4")) + glob.glob(os.path.join(hc.RECORD_DIR, "*.mkv")))
     runner = f"""
-import importlib.util, signal
-from gi.repository import GLib
-spec = importlib.util.spec_from_file_location("hc", {APP_PATH!r})
-hc = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(hc)
-hc._ensure_gui_libs()
-hc.save_settings = lambda _c: None
-app = hc.BoringCaptureApp(hc.parse_args(["--mode", "1080p30", "--audio"]))
+import signal, sys
+sys.path.insert(0, {ROOT!r})
+from boringcapture import config, gi_env
+from boringcapture.cli import parse_args
+config.set_ephemeral_mode(True)
+gi_env.apply_display_env_defaults()
+Adw, Gdk, Gio, GLib, Gst, Gtk = gi_env.ensure_gui_libs()
+from boringcapture.ui.window import BoringCaptureApp
+
+app = BoringCaptureApp(parse_args(["--mode", "1080p30", "--audio", "--no-config"]))
 def _sig(*_a):
     def _ce():
         if app.win is not None:
@@ -192,20 +227,20 @@ app.run([])
             proc.kill()
             proc.wait()
 
-    after = set(glob.glob(os.path.join(hc.RECORD_DIR, "*.mp4"))) - before
-    assert len(after) == 1, f"Expected 1 finalized MP4 after SIGTERM, found {after}"
-    mp4 = next(iter(after))
+    after = set(glob.glob(os.path.join(hc.RECORD_DIR, "*.mp4")) + glob.glob(os.path.join(hc.RECORD_DIR, "*.mkv"))) - before
+    assert len(after) == 1, f"Expected 1 finalized recording after SIGTERM, found {after}"
+    rec_file = next(iter(after))
     try:
         probe = json.loads(subprocess.check_output(
-            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height", "-of", "json", mp4],
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height", "-of", "json", rec_file],
             text=True, timeout=5,
         ))
         streams = probe.get("streams", [])
-        assert any(s.get("codec_name") == "h264" for s in streams), f"Corrupt MP4 after SIGTERM: {streams}"
-        print(f"[PASS] 3. SIGTERM mid-recording clean MP4 finalization ({os.path.getsize(mp4)} B, streams={streams})")
+        assert any(s.get("codec_name") in {"h264", "vp8", "mjpeg"} for s in streams), f"Corrupt recording after SIGTERM: {streams}"
+        print(f"[PASS] 3. SIGTERM mid-recording clean finalization ({os.path.getsize(rec_file)} B, streams={streams})")
     finally:
         try:
-            os.remove(mp4)
+            os.remove(rec_file)
         except OSError:
             pass
 
@@ -255,8 +290,8 @@ time.sleep(15)
     assert "HOLDING" in holder_proc.stdout.readline(), "Holder process failed to grab V4L2 device"
 
     app = hc.Adw.Application(application_id="io.github.getboring.BoringCaptureE2E", flags=hc.Gio.ApplicationFlags.NON_UNIQUE)
-    args = hc.parse_args(["--mode", "1080p30", "--profile", "neutral", "--audio"])
-    hc.save_settings = lambda _c: None
+    args = hc.parse_args(["--mode", "1080p30", "--profile", "neutral", "--audio", "--no-config"])
+    hc.config.set_ephemeral_mode(True)
     errors = []
     report = {}
 

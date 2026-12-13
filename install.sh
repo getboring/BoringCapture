@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,9 +35,10 @@ PY
 
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 
-# Install a completely standalone copy (zero symlinks back to the source directory)
+# Build and install a completely standalone single-file zipapp executable (zero symlinks back to repo)
+python3 "$ROOT/scripts/build_single_file.py"
 rm -f "$BIN_PATH"
-install -m 0755 "$ROOT/boringcapture.py" "$BIN_PATH"
+install -m 0755 "$ROOT/dist/boringcapture" "$BIN_PATH"
 install -m 0644 "$ROOT/assets/boringcapture.svg" "$ICON_DIR/boringcapture.svg"
 
 sed "s|__BIN_PATH__|$BIN_PATH|g" "$ROOT/assets/boringcapture.desktop" > "$APP_DIR/boringcapture.desktop"

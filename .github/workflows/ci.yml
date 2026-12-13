@@ -15,11 +15,11 @@ jobs:
       - name: Install validation utilities
         run: sudo apt-get update && sudo apt-get install -y desktop-file-utils
 
-      - name: Syntax & shell checks
+      - name: Syntax, package & shell checks
         run: |
-          python3 -m py_compile boringcapture.py tests/test_ci.py tests/test_hardware_e2e.py
+          python3 -m compileall -q boringcapture boringcapture.py scripts tests
           bash -n install.sh uninstall.sh
           desktop-file-validate assets/boringcapture.desktop
 
-      - name: Run standalone & unit test suite
+      - name: Run standalone, license hygiene & zipapp CI suite
         run: python3 tests/test_ci.py

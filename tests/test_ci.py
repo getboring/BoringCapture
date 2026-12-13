@@ -1,76 +1,120 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Headless CI tests (no capture card or display required) for BoringCapture."""
 
 import ast
+import glob
+import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APP_PATH = os.path.join(ROOT, "boringcapture.py")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 
-def test_standalone_ast_independence():
-    src = open(APP_PATH, "r", encoding="utf-8").read()
-    tree = ast.parse(src)
-    forbidden_imports = {"PIL", "cv2", "pyzbar", "pyserial"}
+def _package_py_files() -> list[str]:
+    files = sorted(glob.glob(os.path.join(ROOT, "boringcapture", "**", "*.py"), recursive=True))
+    files.append(os.path.join(ROOT, "boringcapture.py"))
+    return files
+
+
+def test_standalone_ast_and_license_hygiene():
+    forbidden_imports = {"PIL", "cv2", "pyzbar", "pyserial", "numpy"}
     forbidden_bins = {"wl-copy", "xdg-open", "pw-dump", "gst-inspect-1.0", "ffplay", "ffmpeg", "v4l2-ctl", "pactl"}
+    forbidden_gst = {"x264enc", "avenc_aac", "mpeg2enc", "amrnbdec"}
     bad = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                if a.name.split(".")[0] in forbidden_imports:
-                    bad.append(f"import:{a.name}")
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module.split(".")[0] in forbidden_imports:
-                bad.append(f"from:{node.module}")
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.value in forbidden_bins:
-                bad.append(f"bin:{node.value}")
-    assert not bad, f"Unexpected external dependency references: {bad}"
-    print("[PASS] AST standalone independence check")
+
+    for path in _package_py_files():
+        rel = os.path.relpath(path, ROOT)
+        src = open(path, "r", encoding="utf-8").read()
+        assert "SPDX-License-Identifier: MIT" in src[:240], f"Missing SPDX MIT header in {rel}"
+        tree = ast.parse(src, filename=rel)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    top = a.name.split(".")[0]
+                    if top in forbidden_imports:
+                        bad.append(f"{rel}:import:{a.name}")
+                    if top == "gi" and rel != os.path.join("boringcapture", "gi_env.py"):
+                        bad.append(f"{rel}:direct-gi-import")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".")[0]
+                if top in forbidden_imports:
+                    bad.append(f"{rel}:from:{node.module}")
+                if top == "gi" and rel != os.path.join("boringcapture", "gi_env.py"):
+                    bad.append(f"{rel}:direct-gi-from")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value in forbidden_bins:
+                    bad.append(f"{rel}:bin:{node.value}")
+                for g in forbidden_gst:
+                    if g in node.value:
+                        bad.append(f"{rel}:forbidden-gst:{g}")
+    assert not bad, f"AST hygiene violations: {bad}"
+    print("[PASS] AST standalone, zero-GPL/zero-libav, lazy-GI, and SPDX header check")
 
 
 def test_no_hardcoded_personal_paths():
-    for rel in ("boringcapture.py", "install.sh", "uninstall.sh", "README.md", "CHANGELOG.md", "udev/70-ms2109.rules", "assets/boringcapture.desktop"):
-        txt = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+    targets = _package_py_files() + [
+        os.path.join(ROOT, rel)
+        for rel in (
+            "install.sh",
+            "uninstall.sh",
+            "README.md",
+            "CHANGELOG.md",
+            "THIRD_PARTY_NOTICES.md",
+            "SECURITY.md",
+            "docs/DEPENDENCIES.md",
+            "udev/70-ms2109.rules",
+            "assets/boringcapture.desktop",
+            "pyproject.toml",
+            "scripts/build_single_file.py",
+        )
+    ]
+    for path in targets:
+        rel = os.path.relpath(path, ROOT)
+        txt = open(path, "r", encoding="utf-8").read()
         assert "/home/" not in txt, f"Hardcoded local /home/ path found in {rel}"
     print("[PASS] Clean repo path hygiene check")
 
 
-def test_x11_env_safety():
-    """Verify WAYLAND_DISPLAY is NOT unconditionally forced when no wayland-0 socket exists."""
+def test_import_hygiene_and_x11_env_safety():
+    """Verify `import boringcapture` does NOT mutate os.environ or load Gtk, and X11 env stays safe."""
     env = dict(os.environ)
     env.pop("WAYLAND_DISPLAY", None)
     env["XDG_RUNTIME_DIR"] = "/tmp/nonexistent-xdg-rt-dir-for-ci"
     env["DISPLAY"] = ":99"
     code = (
-        "import os; "
-        f"exec(compile(open({APP_PATH!r}).read().split('Adw = Gdk')[0], 'env_hdr', 'exec')); "
+        "import os, sys; "
+        f"sys.path.insert(0, {ROOT!r}); "
+        "import boringcapture; "
+        "assert 'gi.repository.Gtk' not in sys.modules, 'Gtk imported eagerly!'; "
+        "assert 'WAYLAND_DISPLAY' not in os.environ, 'Import mutated WAYLAND_DISPLAY!'; "
+        "from boringcapture import gi_env; "
+        "gi_env.apply_display_env_defaults(); "
         "assert 'WAYLAND_DISPLAY' not in os.environ, f'Forced WAYLAND_DISPLAY on X11: {os.environ.get(\"WAYLAND_DISPLAY\")}'; "
         "assert os.environ.get('DISPLAY') == ':99'"
     )
     subprocess.check_call([sys.executable, "-c", code], env=env, timeout=5)
-    print("[PASS] X11 / Wayland environment auto-detection safety")
+    print("[PASS] Zero import-time side effects & X11/Wayland env safety")
 
 
 def test_cli_fast_paths():
-    out = subprocess.check_output([sys.executable, APP_PATH, "--version"], text=True, timeout=5)
-    assert "BoringCapture 1.0.1" in out, f"Unexpected --version output: {out}"
-    help_out = subprocess.check_output([sys.executable, APP_PATH, "--help"], text=True, timeout=5)
-    for flag in ("--virtual-cam", "--doctor", "--borderless", "--test-pattern", "--hud"):
+    out = subprocess.check_output([sys.executable, "-m", "boringcapture", "--version"], cwd=ROOT, text=True, timeout=5)
+    assert "BoringCapture 1.1.0" in out, f"Unexpected --version output: {out}"
+    help_out = subprocess.check_output([sys.executable, "-m", "boringcapture", "--help"], cwd=ROOT, text=True, timeout=5)
+    for flag in ("--virtual-cam", "--doctor", "--json", "--borderless", "--test-pattern", "--hud", "--codec-policy", "--no-config", "--output-dir"):
         assert flag in help_out, f"Missing CLI flag {flag} in --help"
     print("[PASS] CLI --version and --help fast-paths")
 
 
-def test_recovery_backoff():
-    src = open(APP_PATH, "r", encoding="utf-8").read()
-    tree = ast.parse(src)
-    cls_node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RecoveryBackoff")
-    mod = ast.Module(body=[cls_node], type_ignores=[])
-    ns = {}
-    exec(compile(mod, APP_PATH, "exec"), ns)
-    rb = ns["RecoveryBackoff"]()
+def test_recovery_backoff_and_cmdline_matching():
+    from boringcapture.recovery import RecoveryBackoff, _matches_boringcapture_cmdline
+
+    rb = RecoveryBackoff()
     t = 100.0
     for d in (3.0, 6.0, 12.0):
         rb.failed(t)
@@ -84,13 +128,106 @@ def test_recovery_backoff():
     rb.healthy(t + 1.0)
     rb.healthy(t + 62.0)
     assert rb.attempts == 0
-    print("[PASS] RecoveryBackoff state machine")
+
+    assert _matches_boringcapture_cmdline(["/usr/bin/boringcapture"])
+    assert _matches_boringcapture_cmdline(["python3", "-m", "boringcapture", "--hud"])
+    assert _matches_boringcapture_cmdline(["python3", "boringcapture.py"])
+    assert not _matches_boringcapture_cmdline(["python3", "-m", "http.server"])
+    print("[PASS] RecoveryBackoff state machine & -m cmdline matching")
+
+
+def test_config_schema_v2_and_ephemeral_mode():
+    from boringcapture import config
+
+    with tempfile.TemporaryDirectory(prefix="bc_cfg_test_") as td:
+        old_env = os.environ.get("BORINGCAPTURE_CONFIG_DIR")
+        os.environ["BORINGCAPTURE_CONFIG_DIR"] = td
+        try:
+            config.set_ephemeral_mode(False)
+            cfg_path = config.get_config_path()
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"mode": "720p60", "future_custom_key": 42}, f)
+            loaded = config.load_settings()
+            assert loaded["schema_version"] == 2
+            assert loaded["mode"] == "720p60"
+            assert loaded["future_custom_key"] == 42
+            assert os.path.exists(cfg_path + ".v1.bak")
+
+            # Ephemeral --no-config must not write to disk
+            config.set_ephemeral_mode(True)
+            ephemeral_cfg = config.load_settings()
+            assert ephemeral_cfg["mode"] == "1080p30"
+            ephemeral_cfg["mode"] = "720p60"
+            config.save_settings(ephemeral_cfg)
+            on_disk = json.load(open(cfg_path, "r", encoding="utf-8"))
+            assert on_disk["future_custom_key"] == 42
+        finally:
+            config.set_ephemeral_mode(False)
+            if old_env is None:
+                os.environ.pop("BORINGCAPTURE_CONFIG_DIR", None)
+            else:
+                os.environ["BORINGCAPTURE_CONFIG_DIR"] = old_env
+    print("[PASS] Config schema v2 migration, unknown-key preservation & --no-config")
+
+
+def test_encoder_licenses_zero_gpl():
+    """If GStreamer is installed, verify every encoder ladder element reports a non-GPL license."""
+    try:
+        from boringcapture import gi_env
+        _, gst = gi_env.ensure_gst()
+    except SystemExit:
+        print("[SKIP] GStreamer not installed in CI runner; skipping live plugin license check")
+        return
+
+    from boringcapture.media.encoders import iter_video_encoder_candidates, select_audio_encoder
+
+    allowed = {"LGPL", "BSD", "MIT/X11", "MIT", "MPL"}
+    checked = 0
+    for policy in ("auto", "royalty-free"):
+        for src_mjpeg in (False, True):
+            cands = iter_video_encoder_candidates(prefer_hw=True, source_is_mjpeg=src_mjpeg, codec_policy=policy)
+            assert cands, f"No video encoder candidates for policy={policy} mjpeg={src_mjpeg}"
+            if policy == "royalty-free":
+                assert all(c.container_ext == "mkv" and "h264" not in c.name for c in cands)
+            for spec in cands:
+                for el in spec.elements:
+                    fac = gst.ElementFactory.find(el)
+                    assert fac is not None, f"Missing element {el}"
+                    plugin = fac.get_plugin()
+                    lic = plugin.get_license() if plugin else ""
+                    assert lic in allowed, f"Disallowed plugin license for {el}: {lic!r}"
+                    checked += 1
+
+    aud = select_audio_encoder()
+    if aud is not None:
+        for el in aud.elements:
+            fac = gst.ElementFactory.find(el)
+            assert fac is not None
+            lic = fac.get_plugin().get_license()
+            assert lic in allowed, f"Disallowed audio plugin license for {el}: {lic!r}"
+            checked += 1
+    print(f"[PASS] Live GStreamer encoder SPDX check ({checked} element checks, 0 GPL)")
+
+
+def test_zipapp_out_of_tree_execution():
+    subprocess.check_call([sys.executable, os.path.join(ROOT, "scripts", "build_single_file.py")], cwd=ROOT, timeout=15)
+    dist_bin = os.path.join(ROOT, "dist", "boringcapture")
+    assert os.path.isfile(dist_bin) and os.access(dist_bin, os.X_OK)
+    with tempfile.TemporaryDirectory(prefix="bc_zipapp_run_") as td:
+        copied = os.path.join(td, "boringcapture")
+        shutil.copy2(dist_bin, copied)
+        ver = subprocess.check_output([copied, "--version"], cwd=td, text=True, timeout=5)
+        assert "BoringCapture 1.1.0" in ver, ver
+    print("[PASS] Standalone zipapp build & out-of-tree execution")
 
 
 if __name__ == "__main__":
-    test_standalone_ast_independence()
+    test_standalone_ast_and_license_hygiene()
     test_no_hardcoded_personal_paths()
-    test_x11_env_safety()
+    test_import_hygiene_and_x11_env_safety()
     test_cli_fast_paths()
-    test_recovery_backoff()
+    test_recovery_backoff_and_cmdline_matching()
+    test_config_schema_v2_and_ephemeral_mode()
+    test_encoder_licenses_zero_gpl()
+    test_zipapp_out_of_tree_execution()
     print("ALL CI CHECKS PASSED!")

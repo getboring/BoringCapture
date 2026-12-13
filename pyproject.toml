@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "boringcapture"
+version = "1.1.0"
+description = "Standalone native Linux GTK4 + GStreamer VA-API HDMI capture viewer & zero-sudo PipeWire Virtual Camera/Mic Hub"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["hdmi", "capture-card", "linux", "gtk4", "gstreamer", "pipewire", "v4l2", "ms2109", "virtual-camera"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Video :: Capture",
+]
+
+[project.urls]
+Homepage = "https://github.com/getboring/BoringCapture"
+Repository = "https://github.com/getboring/BoringCapture"
+Issues = "https://github.com/getboring/BoringCapture/issues"
+
+[project.scripts]
+boringcapture = "boringcapture.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["boringcapture*"]
