@@ -44,9 +44,11 @@ import sys
 import threading
 import time
 
-os.environ.setdefault("DISPLAY", ":0")
-os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
-os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+_XDG_RT = os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+if not os.environ.get("WAYLAND_DISPLAY") and os.path.exists(os.path.join(_XDG_RT, "wayland-0")):
+    os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+    os.environ["DISPLAY"] = ":0"
 # Prevent 25-120s cold-login hangs if xdg-desktop-portal is slow/unresponsive
 os.environ.setdefault("GTK_USE_PORTAL", "0")
 os.environ.setdefault("ADW_DISABLE_PORTAL", "1")
@@ -54,15 +56,34 @@ os.environ.setdefault("ADW_DISABLE_PORTAL", "1")
 # Lazy-loaded GI bindings so CLI fast-paths (--stop / --calibrate-only / --doctor) start instantly
 Adw = Gdk = Gio = GLib = Gst = Gtk = None
 
+_DEPENDENCY_HELP = """\
+[boringcapture] Missing required system GTK4 / Libadwaita / GStreamer packages.
+
+Install system dependencies for your distro:
+  Ubuntu / Debian:
+    sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gst-plugins-base-1.0 \\
+      gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 gstreamer1.0-pipewire
+  Fedora:
+    sudo dnf install python3-gobject gtk4 libadwaita gstreamer1-plugins-good \\
+      gstreamer1-plugins-bad-free gstreamer1-plugin-gtk4 pipewire-gstreamer
+  Arch Linux:
+    sudo pacman -S python-gobject gtk4 libadwaita gst-plugins-good gst-plugins-bad \\
+      gst-plugin-gtk4 gst-plugin-pipewire gst-plugin-va
+"""
+
 
 def _ensure_gst():
     global GLib, Gst
     if Gst is not None:
         return
-    import gi
-    gi.require_version("Gst", "1.0")
-    gi.require_version("GLib", "2.0")
-    from gi.repository import GLib as _GLib, Gst as _Gst
+    try:
+        import gi
+        gi.require_version("Gst", "1.0")
+        gi.require_version("GLib", "2.0")
+        from gi.repository import GLib as _GLib, Gst as _Gst
+    except (ImportError, ValueError) as exc:
+        print(f"{_DEPENDENCY_HELP}\nDetails: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)
     GLib, Gst = _GLib, _Gst
     if not Gst.is_initialized():
         Gst.init(None)
@@ -72,21 +93,25 @@ def _ensure_gui_libs():
     global Adw, Gdk, Gio, GLib, Gst, Gtk
     if Gtk is not None:
         return
-    import gi
-    gi.require_version("Gtk", "4.0")
-    gi.require_version("Adw", "1")
-    gi.require_version("Gdk", "4.0")
-    gi.require_version("Gst", "1.0")
-    gi.require_version("GLib", "2.0")
-    gi.require_version("Gio", "2.0")
-    from gi.repository import Adw as _Adw, Gdk as _Gdk, Gio as _Gio, GLib as _GLib, Gst as _Gst, Gtk as _Gtk
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        gi.require_version("Gdk", "4.0")
+        gi.require_version("Gst", "1.0")
+        gi.require_version("GLib", "2.0")
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Adw as _Adw, Gdk as _Gdk, Gio as _Gio, GLib as _GLib, Gst as _Gst, Gtk as _Gtk
+    except (ImportError, ValueError) as exc:
+        print(f"{_DEPENDENCY_HELP}\nDetails: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)
     Adw, Gdk, Gio, GLib, Gst, Gtk = _Adw, _Gdk, _Gio, _GLib, _Gst, _Gtk
     if not Gst.is_initialized():
         Gst.init(None)
 
 
 APP_ID = "io.github.getboring.BoringCapture"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 CONFIG_PATH = os.path.expanduser("~/.config/boringcapture/settings.json")
 LEGACY_CONFIG_PATH = os.path.expanduser("~/.config/hdmi-capture/settings.json")
 SCREENSHOT_DIR = os.path.expanduser("~/Pictures/BoringCapture")
@@ -785,6 +810,7 @@ def parse_args(argv):
     ap.add_argument("--virtual-cam", dest="vcam", action="store_true", default=None, help="Enable PipeWire Virtual Camera + Mic on launch")
     ap.add_argument("--borderless", action="store_true", default=None, help="Start in borderless Picture-in-Picture mode")
     ap.add_argument("--hud", action="store_true", default=None, help="Show live telemetry HUD on launch")
+    ap.add_argument("--test-pattern", action="store_true", help="Run with built-in SMPTE color bars (no capture card required)")
     ap.add_argument("--calibrate-only", action="store_true", help="Apply ProcAmp profile and exit")
     ap.add_argument("--doctor", action="store_true", help="Print standalone hardware/PipeWire/GStreamer diagnostic report and exit")
     ap.add_argument("--replace", action="store_true", help="Stop any running instance before launching")
@@ -981,10 +1007,18 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.vsink = None
         self.rec_valve = None
         self.rec_appsink = None
+        self.vcam_valve = None
+        self.vcam_appsink = None
+        self.vcam_pipe = None
+        self.vcam_appsrc = None
+        self.vcam_lock = threading.Lock()
+        self.vcam_start_mono = 0.0
         self.audio_source_name = None
         self.audio_sinks_cache = []
         self.audio_retry_id = None
         self._verify_timer_id = None
+        self._inhibit_cookie = 0
+        self._dbus_inhibit_cookie = 0
         self._is_fullscreen = False
         self._closed_once = False
         self.header_hide_id = None
@@ -1025,6 +1059,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.rec_frame_idx = 0
         self.rec_lock = threading.Lock()
 
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         self._install_css()
         self._build_ui()
         self._bind_shortcuts()
@@ -1089,7 +1124,11 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             margin: 12px;
         }
         .overlay-header {
-            background: linear-gradient(to bottom, alpha(#0b1020, 0.90), alpha(#0b1020, 0.0));
+            background: linear-gradient(to bottom, alpha(#060a14, 0.94) 0%, alpha(#060a14, 0.80) 76%, alpha(#060a14, 0.0) 100%);
+            color: #f8fafc;
+        }
+        .overlay-header button, .overlay-header menubutton > button {
+            color: #f8fafc;
         }
         """
         prov = Gtk.CssProvider()
@@ -1439,6 +1478,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         btn_qr.connect("clicked", self._on_scan_qr_clicked)
         box.append(btn_qr)
 
+        btn_help = Gtk.Button(label="Keyboard Shortcuts & About (?)")
+        btn_help.connect("clicked", lambda *_: (self.btn_view.popdown(), self._show_shortcuts_dialog()))
+        box.append(btn_help)
+
         pop.set_child(box)
         pop.connect("closed", lambda *_: self._schedule_header_hide(2000) if self._should_autohide_header() else None)
         return pop
@@ -1636,7 +1679,117 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         if name.lower() == "x" and not ctrl_mod:
             self._on_scan_qr_clicked()
             return True
+        if name in ("question", "F1") and not ctrl_mod and not alt_mod:
+            self._show_shortcuts_dialog()
+            return True
         return False
+
+    def _show_shortcuts_dialog(self):
+        """Show a native Libadwaita keyboard shortcuts & about dialog (no deprecated Gtk.ShortcutsWindow)."""
+        shortcuts = [
+            ("V", "Toggle Live HDMI Hub (PipeWire Virtual Cam + Mic)"),
+            ("C", "Instant Replay — save last 30 seconds to MP4"),
+            ("R", "Start / stop hardware H.264 + AAC recording"),
+            ("S", "Screenshot full-res PNG + copy to clipboard"),
+            ("X", "Scan QR / barcode on live HDMI screen"),
+            ("F / F11", "Toggle fullscreen (or double-click video)"),
+            ("Alt+B", "Toggle Borderless Picture-in-Picture"),
+            ("I", "Toggle Live Telemetry HUD"),
+            ("1 / 2", "Quick switch 1080p30 / 720p60"),
+            ("M", "Mute / unmute local speakers (keeps Virtual Mic live)"),
+            ("T", "Toggle optional ADB keyboard remote"),
+            ("? / F1", "Show this Shortcuts & About dialog"),
+            ("Q", "Quit cleanly (finalizes active recording)"),
+        ]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(18)
+        box.set_margin_end(18)
+
+        hdr = Gtk.Label(label=f"BoringCapture v{APP_VERSION}", xalign=0)
+        hdr.add_css_class("title-2")
+        box.append(hdr)
+
+        sub = Gtk.Label(label="Standalone Linux HDMI Capture Viewer & Zero-Sudo PipeWire Hub · MIT License", xalign=0)
+        sub.add_css_class("dim-label")
+        sub.set_wrap(True)
+        box.append(sub)
+
+        grid = Gtk.Grid(row_spacing=6, column_spacing=16)
+        grid.set_margin_top(6)
+        for row_idx, (key_txt, desc_txt) in enumerate(shortcuts):
+            kl = Gtk.Label(label=key_txt, xalign=0)
+            kl.add_css_class("status-pill")
+            dl = Gtk.Label(label=desc_txt, xalign=0)
+            dl.set_hexpand(True)
+            grid.attach(kl, 0, row_idx, 1, 1)
+            grid.attach(dl, 1, row_idx, 1, 1)
+        box.append(grid)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        footer.set_margin_top(10)
+        btn_gh = Gtk.Button(label="GitHub Repository")
+        btn_gh.connect("clicked", lambda *_: launch_uri_native("https://github.com/getboring/BoringCapture"))
+        footer.append(btn_gh)
+        box.append(footer)
+
+        if hasattr(Adw, "Dialog"):
+            dlg = Adw.Dialog(title="Shortcuts & About", content_width=480)
+            tb = Adw.ToolbarView()
+            tb.add_top_bar(Adw.HeaderBar())
+            tb.set_content(box)
+            dlg.set_child(tb)
+            dlg.present(self)
+        else:
+            win = Adw.Window(transient_for=self, modal=True, title="Shortcuts & About", default_width=480)
+            win.set_content(box)
+            win.present()
+
+    def _update_inhibit(self, want_inhibit: bool):
+        """Prevent display dimming/sleep while live HDMI video is actively playing; release when idle."""
+        app = self.get_application()
+        if want_inhibit:
+            if self._inhibit_cookie == 0 and self._dbus_inhibit_cookie == 0:
+                cookie = 0
+                if app is not None:
+                    try:
+                        cookie = int(app.inhibit(self, Gtk.ApplicationInhibitFlags.IDLE, "Live HDMI video playing"))
+                    except Exception:
+                        cookie = 0
+                if cookie:
+                    self._inhibit_cookie = cookie
+                else:
+                    try:
+                        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                        res = bus.call_sync(
+                            "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                            "org.freedesktop.ScreenSaver", "Inhibit",
+                            GLib.Variant("(ss)", ("BoringCapture", "Live HDMI video playing")),
+                            GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 1000, None,
+                        )
+                        self._dbus_inhibit_cookie = int(res.unpack()[0])
+                    except Exception:
+                        pass
+        else:
+            if self._inhibit_cookie and app is not None:
+                try:
+                    app.uninhibit(self._inhibit_cookie)
+                except Exception:
+                    pass
+                self._inhibit_cookie = 0
+            if self._dbus_inhibit_cookie:
+                try:
+                    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                    bus.call_sync(
+                        "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                        "org.freedesktop.ScreenSaver", "UnInhibit",
+                        GLib.Variant("(u)", (self._dbus_inhibit_cookie,)),
+                        None, Gio.DBusCallFlags.NONE, 1000, None,
+                    )
+                except Exception:
+                    pass
+                self._dbus_inhibit_cookie = 0
 
     def _on_video_click(self, _gesture, n_press, _x, _y):
         if n_press == 2:
@@ -1736,6 +1889,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self._verify_timer_id = None
         if self.recording:
             self._stop_recording(silent=True, wait=True)
+        self._stop_vcam_pipe()
         if getattr(self, "picture", None) is not None:
             try:
                 self.picture.set_paintable(None)
@@ -1744,6 +1898,11 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         if self.rec_appsink is not None:
             try:
                 self.rec_appsink.disconnect_by_func(self._on_rec_raw_sample)
+            except Exception:
+                pass
+        if self.vcam_appsink is not None:
+            try:
+                self.vcam_appsink.disconnect_by_func(self._on_vcam_raw_sample)
             except Exception:
                 pass
         if self.vpipe is not None:
@@ -1758,6 +1917,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.vsink = None
         self.rec_valve = None
         self.rec_appsink = None
+        self.vcam_valve = None
+        self.vcam_appsink = None
         self._teardown_audio()
         gc.collect()
 
@@ -1816,6 +1977,29 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
 
     def _start_or_reconnect(self):
         self._teardown_pipelines()
+        if getattr(self.cli_args, "test_pattern", False):
+            self.active_card = {
+                "dev": "test-pattern", "label": "SMPTE Test Pattern",
+                "name": "SMPTE Test Pattern", "vid": "", "pid": "",
+                "busnum": "test", "devnum": "0", "usb_sys": "", "speed": "virtual",
+                "power_control": "on", "runtime_status": "active", "is_macro": False,
+            }
+            self.active_usb_key = ("test", "0", "test-pattern")
+            self.discovered_modes = [
+                {"fmt": "RAW", "w": 1920, "h": 1080, "fps": 30},
+                {"fmt": "RAW", "w": 1280, "h": 720, "fps": 60},
+            ]
+            self._refresh_card_and_mode_dropdowns()
+            self.title_widget.set_subtitle("SMPTE Test Pattern (virtual source)")
+            w, h, fps, _fmt, mode_lbl = self._active_mode_tuple()
+            if self._launch_video_pipeline("test-pattern", w, h, fps, "TEST", use_va=False):
+                self.stack.set_visible_child_name("video")
+                hub_tag = " · HUB" if self.cfg.get("vcam_enabled") else ""
+                self._set_pill(f"● {mode_lbl} TEST{hub_tag}", "status-live")
+                self.lbl_audio_node.set_label("Test pattern mode (no hardware audio)")
+                self._update_inhibit(True)
+            return False
+
         self.cards = discover_capture_cards()
         pref = self.cli_args.device or self.cfg.get("preferred_device")
         if pref:
@@ -1878,6 +2062,17 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         ok = self._launch_video_pipeline(card["dev"], w, h, fps, fmt, use_va=use_va)
         if not ok and use_va:
             ok = self._launch_video_pipeline(card["dev"], w, h, fps, fmt, use_va=False)
+        # Multi-card auto-fallback: if a card doesn't support the saved mode, try its top advertised mode
+        if not ok and self.discovered_modes:
+            fb = self.discovered_modes[0]
+            if (fb["w"], fb["h"], fb["fps"], fb["fmt"]) != (w, h, fps, fmt):
+                w, h, fps, fmt = fb["w"], fb["h"], fb["fps"], fb["fmt"]
+                mode_lbl = f"{h}p{fps}" if fmt == "MJPG" else f"{h}p{fps} {fmt}"
+                fb_va = (fmt == "MJPG") and (w % 64 == 0) and (not self.force_cpu) and bool(Gst.ElementFactory.find("vajpegdec") and Gst.ElementFactory.find("vapostproc"))
+                ok = self._launch_video_pipeline(card["dev"], w, h, fps, fmt, use_va=fb_va) or (fb_va and self._launch_video_pipeline(card["dev"], w, h, fps, fmt, use_va=False))
+                if ok:
+                    self.cfg["custom_mode"] = dict(fb)
+                    self.show_toast(f"Auto-selected supported card mode: {w}×{h}@{fps} ({fmt})")
 
         if not ok:
             self.video_backoff.failed(time.monotonic())
@@ -1910,7 +2105,16 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         rot_el = f"videoflip method={rot_map[rot_deg]} ! " if (rot_deg in rot_map and Gst.ElementFactory.find("videoflip")) else ""
         deint_el = "deinterlace ! " if deint_on else ""
 
-        if is_mjpeg:
+        if fmt == "TEST":
+            self.decoder_label = "TEST"
+            src_chain = (
+                f"videotestsrc is-live=true pattern=smpte ! "
+                f"video/x-raw,format=BGRA,width={w},height={h},framerate={fps}/1 ! "
+                f"identity name=rawprobe ! "
+                f"queue leaky=downstream max-size-buffers=2"
+            )
+            conv_base = "identity"
+        elif is_mjpeg:
             src_chain = (
                 f"v4l2src name=vsrc device={dev} io-mode=mmap ! "
                 f"image/jpeg,width={w},height={h},framerate={fps}/1 ! "
@@ -1918,6 +2122,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                 f"queue leaky=downstream max-size-buffers=2 ! "
                 f"{'vajpegdec' if use_va else 'jpegdec'}"
             )
+            conv_base = "vapostproc ! video/x-raw,format=BGRA" if use_va else "videoconvert ! video/x-raw,format=BGRA"
         else:
             gst_fmt = "YUY2" if fmt == "YUYV" else fmt
             src_chain = (
@@ -1926,10 +2131,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                 f"identity name=rawprobe ! "
                 f"queue leaky=downstream max-size-buffers=2"
             )
+            conv_base = "vapostproc ! video/x-raw,format=BGRA" if use_va else "videoconvert ! video/x-raw,format=BGRA"
 
         # Single hardware decode + single vapostproc BEFORE tee so radeonsi VA-API
         # VAMemory surfaces are never shared concurrently across multiple vapostproc threads.
-        conv_base = "vapostproc ! video/x-raw,format=BGRA" if use_va else "videoconvert ! video/x-raw,format=BGRA"
         rec_fmt = "NV12" if use_va else "I420"
         rec_branch = (
             f"vt. ! valve name=rec_valve drop=true ! "
@@ -1938,20 +2143,12 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             f"appsink name=rec_appsink emit-signals=true sync=false async=false max-buffers=2 drop=true"
         )
 
-        vcam_branch = ""
-        if vcam_on:
-            vcam_branch = (
-                f' vt. ! queue leaky=downstream max-size-buffers=2 ! '
-                f'videoconvert ! video/x-raw,format=YUY2 ! '
-                f'pipewiresink name=pwvcam sync=false async=false client-name="BoringCapture" '
-                f'stream-properties="props,media.class=Video/Source,media.role=Camera,node.name=boringcapture_cam,node.description=BoringCapture-Camera"'
-            )
-            vloop = find_v4l2loopback_device()
-            if vloop and Gst.ElementFactory.find("v4l2sink") and not find_device_holder(vloop):
-                vcam_branch += (
-                    f" vt. ! queue leaky=downstream max-size-buffers=2 ! "
-                    f"videoconvert ! video/x-raw,format=YUY2 ! v4l2sink device={vloop} sync=false async=false"
-                )
+        # Decoupled Virtual Camera tap behind valve (0% cost when OFF; isolates PipeWire consumer disconnects!)
+        vcam_branch = (
+            f" vt. ! valve name=vcam_valve drop=true ! "
+            f"queue leaky=downstream max-size-buffers=2 ! "
+            f"appsink name=vcam_appsink emit-signals=true sync=false async=false max-buffers=1 drop=true"
+        )
 
         desc = (
             f"{src_chain} ! {conv_base} ! tee name=vt "
@@ -1971,6 +2168,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         vsink = pipe.get_by_name("vsink")
         rec_valve = pipe.get_by_name("rec_valve")
         rec_appsink = pipe.get_by_name("rec_appsink")
+        vcam_valve = pipe.get_by_name("vcam_valve")
+        vcam_appsink = pipe.get_by_name("vcam_appsink")
         if vsink is None:
             _safe_teardown_gst(pipe, has_watch=False)
             return False
@@ -1980,6 +2179,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
 
         if rec_appsink is not None:
             rec_appsink.connect("new-sample", self._on_rec_raw_sample)
+        if vcam_appsink is not None:
+            vcam_appsink.connect("new-sample", self._on_vcam_raw_sample)
 
         if is_mjpeg:
             jparse = pipe.get_by_name("jparse")
@@ -2008,6 +2209,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.vsink = vsink
         self.rec_valve = rec_valve
         self.rec_appsink = rec_appsink
+        self.vcam_valve = vcam_valve
+        self.vcam_appsink = vcam_appsink
+        if vcam_on:
+            self._start_vcam_pipe(w, h, fps)
         self.frame_count = 0
         self.eco_dropped_frames = 0
         self.eco_active = False
@@ -2050,9 +2255,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         eco_allowed = bool(self.cfg.get("eco_mode", True)) and not self.recording and not self.cfg.get("vcam_enabled", False)
 
         drop_for_eco = False
+        is_macro_card = bool(self.active_card and self.active_card.get("is_macro"))
         with self.frame_lock:
             self.frame_count += 1
-            if sz in NO_SIGNAL_SIZES:
+            if is_macro_card and sz in NO_SIGNAL_SIZES:
                 self.no_signal_streak += 1
                 if self.no_signal_streak >= 15:
                     self.is_no_signal = True
@@ -2160,8 +2366,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         if want_vmic:
             vmic_branch = (
                 ' at. ! queue leaky=downstream max-size-time=200000000 ! '
-                'pipewiresink name=pwvmic sync=false async=false client-name="BoringCapture" '
-                'stream-properties="props,media.class=Audio/Source,node.name=boringcapture_mic,node.description=BoringCapture-Mic"'
+                'pipewiresink name=pwvmic mode=provide sync=false async=false client-name="BoringCapture Audio" '
+                'stream-properties="props,media.class=Audio/Source,node.group=boringcapture-vmic,node.name=boringcapture_mic,node.description=BoringCapture-Mic"'
             )
 
         desc = (
@@ -2210,10 +2416,110 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.audio_alive = True
         return Gst.PadProbeReturn.OK
 
+    def _start_vcam_pipe(self, w: int, h: int, fps: int):
+        """Launch isolated PipeWire Virtual Camera pipeline so consumer disconnects never disturb preview."""
+        self._stop_vcam_pipe()
+        if not Gst.ElementFactory.find("pipewiresink") or self.vcam_valve is None:
+            return
+        vloop = find_v4l2loopback_device()
+        vloop_branch = ""
+        if vloop and Gst.ElementFactory.find("v4l2sink") and not find_device_holder(vloop):
+            vloop_branch = (
+                f" ct. ! queue leaky=downstream max-size-buffers=2 ! "
+                f"v4l2sink device={vloop} sync=false async=false"
+            )
+        desc = (
+            f'appsrc name=csrc is-live=true format=time do-timestamp=false '
+            f'caps="video/x-raw,format=BGRA,width={w},height={h},framerate={fps}/1" ! '
+            f'queue leaky=downstream max-size-buffers=2 ! '
+            f'videoconvert ! video/x-raw,format=YUY2 ! tee name=ct '
+            f'ct. ! queue leaky=downstream max-size-buffers=2 ! '
+            f'pipewiresink name=pwvcam mode=provide sync=false async=false client-name="BoringCapture Video" '
+            f'stream-properties="props,media.class=Video/Source,media.role=Camera,node.driver=true,node.group=boringcapture-vcam,node.name=boringcapture_cam,node.description=BoringCapture-Camera"'
+            f'{vloop_branch}'
+        )
+        try:
+            cpipe = Gst.parse_launch(desc)
+        except Exception as e:
+            print(f"[boringcapture] Virtual Cam launch error: {e}", flush=True)
+            return
+        bus = cpipe.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", self._on_vcam_bus_error)
+        ret = cpipe.set_state(Gst.State.PLAYING)
+        if ret == Gst.StateChangeReturn.FAILURE:
+            _safe_teardown_gst(cpipe)
+            return
+        with self.vcam_lock:
+            self.vcam_pipe = cpipe
+            self.vcam_appsrc = cpipe.get_by_name("csrc")
+            self.vcam_start_mono = time.monotonic()
+        self.vcam_valve.set_property("drop", False)
+
+    def _stop_vcam_pipe(self):
+        if self.vcam_valve is not None:
+            try:
+                self.vcam_valve.set_property("drop", True)
+            except Exception:
+                pass
+        with self.vcam_lock:
+            cpipe = self.vcam_pipe
+            self.vcam_pipe = None
+            self.vcam_appsrc = None
+        if cpipe is not None:
+            try:
+                bus = cpipe.get_bus()
+                if bus is not None:
+                    bus.disconnect_by_func(self._on_vcam_bus_error)
+            except Exception:
+                pass
+            _safe_teardown_gst(cpipe)
+
+    def _on_vcam_bus_error(self, _bus, msg):
+        """Auto-rearm isolated Virtual Camera cleanly when an external client (Meet/Zoom/Discord) disconnects."""
+        err, _ = msg.parse_error()
+        print(f"[boringcapture] Virtual Cam client disconnected/reset ({err.message}) — rearming", flush=True)
+        self._stop_vcam_pipe()
+        if self.cfg.get("vcam_enabled") and self.vpipe is not None:
+            w, h, fps, _fmt, _lbl = self._active_mode_tuple()
+            GLib.timeout_add(150, lambda: (self._start_vcam_pipe(w, h, fps) if (self.cfg.get("vcam_enabled") and self.vpipe is not None) else None, False)[-1])
+
+    def _on_vcam_raw_sample(self, appsink):
+        sample = appsink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.OK
+        with self.vcam_lock:
+            csrc = self.vcam_appsrc
+            if csrc is None:
+                return Gst.FlowReturn.OK
+            _w, _h, fps, _fmt, _lbl = self._active_mode_tuple()
+            pts = int((time.monotonic() - self.vcam_start_mono) * Gst.SECOND)
+            dur = int(Gst.SECOND // max(1, fps))
+        buf = sample.get_buffer()
+        if buf is not None:
+            ok, mi = buf.map(Gst.MapFlags.READ)
+            if ok:
+                try:
+                    data = bytes(mi.data)
+                finally:
+                    buf.unmap(mi)
+                out_buf = Gst.Buffer.new_allocate(None, len(data), None)
+                out_buf.fill(0, data)
+                out_buf.pts = pts
+                out_buf.dts = pts
+                out_buf.duration = dur
+                csrc.emit("push-buffer", out_buf)
+        return Gst.FlowReturn.OK
+
     def _on_audio_bus_error(self, _bus, msg):
         err, _ = msg.parse_error()
-        print(f"[boringcapture] Audio error: {err}", flush=True)
+        src_name = msg.src.get_name() if msg.src else ""
+        print(f"[boringcapture] Audio error ({src_name}): {err}", flush=True)
         self._teardown_audio()
+        if src_name == "pwvmic" and self.cfg.get("vcam_enabled") and self.audio_source_name:
+            # Virtual Mic consumer disconnected — rearm promptly without tripping backoff
+            GLib.timeout_add(150, lambda: (self._launch_audio_pipeline(self.audio_source_name) if (self.vpipe is not None and self.audio_source_name) else None, False)[-1])
+            return
         self.audio_backoff.failed(time.monotonic())
         self.lbl_audio_node.set_label("Audio interrupted — recovering…")
 
@@ -2271,18 +2577,33 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
 
     def _on_vcam_toggled(self, btn):
         enabled = btn.get_active()
+        if enabled and not Gst.ElementFactory.find("pipewiresink"):
+            btn.set_active(False)
+            self.show_toast("PipeWire Virtual Cam requires gstreamer1.0-pipewire", timeout=5)
+            return
         self.cfg["vcam_enabled"] = enabled
         save_settings(self.cfg)
         if enabled:
             btn.add_css_class("vcam-active")
             self.vcam_label.set_label("Live Cam")
             self.show_toast("Live HDMI Hub ON — 'BoringCapture Camera' + 'BoringCapture Mic' ready in PipeWire", timeout=4)
+            if self.vpipe is not None:
+                w, h, fps, _fmt, _lbl = self._active_mode_tuple()
+                self._start_vcam_pipe(w, h, fps)
+                if self.audio_source_name:
+                    self._launch_audio_pipeline(self.audio_source_name)
+                elif not getattr(self.cli_args, "test_pattern", False):
+                    self._start_audio_with_retry(attempts_left=6)
         else:
             btn.remove_css_class("vcam-active")
             self.vcam_label.set_label("Share")
             self.show_toast("Live HDMI Hub OFF")
-        if self.vpipe is not None:
-            self._start_or_reconnect()
+            self._stop_vcam_pipe()
+            if self.vpipe is not None and not getattr(self.cli_args, "test_pattern", False):
+                if self.cfg["audio_enabled"] and not self.cfg["muted"] and self.audio_source_name:
+                    self._launch_audio_pipeline(self.audio_source_name)
+                else:
+                    self._teardown_audio()
 
     def _on_audio_switch(self, sw, _pspec):
         active = sw.get_active()
@@ -2749,6 +3070,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
     # ---------------- Periodic Watchdog, Backoff & Telemetry HUD ----------------
 
     def _watchdog_tick(self):
+        if getattr(self.cli_args, "test_pattern", False):
+            return True
         now = time.monotonic()
         cards = discover_capture_cards()
         pref = self.cli_args.device or self.cfg.get("preferred_device")
@@ -2809,12 +3132,15 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         w, h, fps, fmt, mode_lbl = self._active_mode_tuple()
         hub_tag = " · HUB" if self.cfg.get("vcam_enabled") else ""
         if self.vpipe is not None:
+            self._update_inhibit(not no_sig)
             if no_sig and eco:
                 self._set_pill("Eco · No Signal", "status-eco")
             elif no_sig:
                 self._set_pill(f"No Signal · {self.measured_fps:.0f} fps", "status-warn")
             else:
                 self._set_pill(f"● {mode_lbl} {self.decoder_label}{hub_tag} · {self.measured_fps:.0f} fps", "status-live")
+        else:
+            self._update_inhibit(False)
 
         audio_state_txt = "muted"
         if self.apipe is not None:
@@ -2843,8 +3169,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         if self.hud_box.get_visible():
             card = self.active_card or {}
             hid_tag = f"MS2109 {self.hid_info['chip_id']}" if self.hid_info.get("chip_id") else (card.get("label") or "none")
+            spd = card.get("speed") or "?"
+            spd_txt = "virtual" if spd == "virtual" else f"USB {spd} Mbps"
             lines = [
-                f"SRC  : {card.get('dev', '-')} ({hid_tag} · USB {card.get('speed') or '?'} Mbps · pwr={card.get('power_control') or '?'})",
+                f"SRC  : {card.get('dev', '-')} ({hid_tag} · {spd_txt} · pwr={card.get('power_control') or '?'})",
                 f"VIDEO: {w}x{h} {fmt} · {self.measured_fps:.1f} fps · {self.decoder_label} · {'ECO (saved ' + str(eco_drops) + 'f)' if eco else 'LIVE'}",
                 f"HUB  : {'PipeWire Virtual Cam + Mic ON' if self.cfg.get('vcam_enabled') else 'OFF'} · Replay: {rep_sec:.0f}s ({rep_mb:.1f} MB)",
                 f"AUDIO: {audio_state_txt} · delay={self.cfg['audio_delay_ms']}ms · hum={'ON' if self.cfg.get('anti_hum') else 'OFF'}",
@@ -2900,6 +3228,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.watchdog_id = self.stats_id = self.adb_poll_id = None
         self._save_timer_id = self._procamp_timer_id = self._delay_timer_id = None
         save_settings(self.cfg)
+        self._update_inhibit(False)
         self._teardown_pipelines()
 
     def _on_close_request(self, *_args):
