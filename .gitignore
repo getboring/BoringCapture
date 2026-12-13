@@ -3,5 +3,6 @@ __pycache__/
 *.bak.py
 *.mp4
 *.png
+!docs/screenshot.png
 .DS_Store
 .pytest_cache/
