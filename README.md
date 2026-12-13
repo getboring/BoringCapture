@@ -37,7 +37,7 @@ With one click on **Share (`V`)**, BoringCapture publishes your color-calibrated
   - **Smart Idle Eco-Mode:** Drops ~98% of pre-decode frames on `No Signal` (MacroSilicon cards) and wakes back to full framerate on the very first live frame (`<33 ms`).
   - **Automatic Screen-Sleep Inhibitor:** Prevents display dimming/locking while live video is playing, and releases automatically on `No Signal` or disconnect.
   - **Zero-Leak Hotplug, Multi-Card Auto-Fallback & `EBUSY` Recovery:** Bounded `RecoveryBackoff` (`3s → 6s → 12s`), automatic fallback to a card's top advertised V4L2 mode, zero DRM FD leaks across reconnects, clean `SIGTERM` MP4 finalization, direct MS2109 `/dev/hidraw` chip probe, and `boringcapture --doctor`.
-- **30-Second Instant Replay (`C`) & Single-Decode Recording (`R`):** Rolling compressed MJPEG RAM ring buffer (`≤ 120 MB`) + hardware `vah264enc` H.264 + AAC MP4 recording.
+- **30-Second Instant Replay (`C`) & Single-Decode Recording (`R`):** Rolling compressed MJPEG RAM ring buffer (`≤ 120 MB`) + 100% GPL-free / `libgstlibav`-free encoder ladder (**VA-API/NVENC H.264** → **Cisco OpenH264** → **VP8** → **Zero-CPU Lossless MJPEG**) + royalty-free **Opus** audio (`--codec-policy royalty-free` available for strictly patent-free `VP8`/`MJPEG` + `Opus` `.mkv`).
 - **Universal Source & Viewing Toolkit:**
   - Pure-kernel `VIDIOC_ENUM_*` V4L2 discovery & multi-card switcher (no `v4l2-ctl` needed).
   - Live hardware V4L2 ProcAmp sliders + `Neutral` / `Pro` / `Stock` presets.
@@ -47,12 +47,13 @@ With one click on **Share (`V`)**, BoringCapture publishes your color-calibrated
   - **Hardware-Free `--test-pattern` Mode:** Try the full UI, Virtual Camera, HUD, and shortcuts with built-in SMPTE color bars before plugging in hardware.
   - Optional **ADB Remote Mode (`T`)** when an Android TV / Portal TV device is connected over USB.
 
-## Standalone Architecture
+## Standalone & OSPO-Ready MIT Architecture
 
-BoringCapture is a single self-contained Python script (`boringcapture.py`) relying only on standard Linux desktop system libraries (`GTK4`, `Libadwaita`, `GStreamer`, `PipeWire`):
+BoringCapture is a modular Python package (`boringcapture/`) that builds into a **single standalone executable** (`dist/boringcapture` via Python stdlib `zipapp`) relying only on standard permissive/LGPL Linux desktop system libraries (`GTK4`, `Libadwaita`, `GStreamer`, `PipeWire`):
 
-- **Zero `pip` packages** (no Pillow, OpenCV, pyzbar, or pyserial)
-- **Zero external CLI tools** (no `ffmpeg`, `ffplay`, `v4l2-ctl`, `wl-copy`, `xdg-open`, `pw-dump`, `pactl`, or `gst-inspect-1.0`)
+- **Zero `pip` packages** (`dependencies = []` in `pyproject.toml` — no Pillow, OpenCV, pyzbar, or pyserial)
+- **Zero required external CLI tools** (no `ffmpeg`, `ffplay`, `v4l2-ctl`, `wl-copy`, `xdg-open`, `pw-dump`, `pactl`, or `gst-inspect-1.0`)
+- **Zero `GPL` plugins or `libgstlibav` linkage** — audited in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [SECURITY.md](SECURITY.md)
 - Works natively on both **Wayland** and **X11**
 
 ## Quick Install
@@ -108,8 +109,8 @@ Press **`?`** (or **`F1`**) anytime inside the app to view the built-in shortcut
 | Key | Action |
 | :--- | :--- |
 | `V` | Toggle **Live HDMI Hub** (PipeWire Virtual Camera + Virtual Mic) |
-| `C` | **Instant Replay** — save the last 30 seconds to MP4 |
-| `R` | Start / stop hardware H.264 + AAC **MP4 recording** |
+| `C` | **Instant Replay** — save the last 30 seconds to MP4/MKV |
+| `R` | Start / stop GPL-free **H.264/VP8 + Opus recording** |
 | `S` | **Screenshot** full-res PNG + copy to clipboard |
 | `X` | **Scan QR code** on the live HDMI screen (+ copy / open link) |
 | `F` / `F11` | Toggle fullscreen (double-click video also works) |
@@ -124,9 +125,11 @@ Press **`?`** (or **`F1`**) anytime inside the app to view the built-in shortcut
 ## CLI & Diagnostics
 
 ```bash
-boringcapture --doctor                         # Full in-process hardware, USB, HID, ALSA, PipeWire & GStreamer report
+boringcapture --doctor [--json]                # Full in-process hardware, USB, HID, ALSA, PipeWire & GStreamer report
 boringcapture --test-pattern --hud             # Try BoringCapture with built-in SMPTE color bars (no card required)
 boringcapture --mode 720p60 --virtual-cam      # Launch straight into 720p60 Live HDMI Hub
+boringcapture --codec-policy royalty-free      # Lock recordings to strictly royalty-free VP8/MJPEG + Opus (.mkv)
+boringcapture --no-config --output-dir /tmp/bc # Ephemeral session without reading/writing settings.json
 boringcapture --borderless --hud               # Launch as borderless PiP with Telemetry HUD
 boringcapture --calibrate-only --profile neutral
 boringcapture --stop                           # Gracefully stop any running instance

@@ -53,6 +53,9 @@ def test_standalone_ast_and_license_hygiene():
                 for g in forbidden_gst:
                     if g in node.value:
                         bad.append(f"{rel}:forbidden-gst:{g}")
+    for extra in ("install.sh", "uninstall.sh", "scripts/build_single_file.py", "tests/test_ci.py", "tests/test_hardware_e2e.py"):
+        src = open(os.path.join(ROOT, extra), "r", encoding="utf-8").read()
+        assert "SPDX-License-Identifier: MIT" in src[:240], f"Missing SPDX MIT header in {extra}"
     assert not bad, f"AST hygiene violations: {bad}"
     print("[PASS] AST standalone, zero-GPL/zero-libav, lazy-GI, and SPDX header check")
 

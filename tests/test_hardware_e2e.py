@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Comprehensive end-to-end hardware & standalone verification suite for BoringCapture."""
 
 import glob
