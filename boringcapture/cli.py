@@ -62,7 +62,12 @@ def parse_args(argv: list[str] | None = None):
     ap.add_argument("--log-file", default=None, help="Write diagnostic ring log to a custom file path")
     ap.add_argument("--calibrate-only", action="store_true", help="Apply ProcAmp profile and exit")
     ap.add_argument("--doctor", action="store_true", help="Print standalone hardware/PipeWire/GStreamer diagnostic report and exit")
-    ap.add_argument("--json", dest="as_json", action="store_true", help="Format --doctor output as JSON")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Format --doctor or --scan-qr output as JSON")
+    ap.add_argument("--headless", action="store_true", help="Run display-free PipeWire Virtual Camera Hub daemon (no GTK/X11/Wayland)")
+    ap.add_argument("--snapshot", default=None, metavar="FILE.png", help="Capture one PNG frame headlessly and exit (no GUI)")
+    ap.add_argument("--scan-qr", action="store_true", help="Decode QR/barcodes headlessly (with --snapshot or standalone)")
+    ap.add_argument("--record", default=None, metavar="FILE.{mp4,mkv}", help="Record video (+ Opus audio) headlessly and exit")
+    ap.add_argument("--duration", type=float, default=5.0, help="Recording duration in seconds for headless --record (default: 5)")
     ap.add_argument("--replace", action="store_true", help="Stop any running instance before launching")
     ap.add_argument("--stop", action="store_true", help="Stop any running BoringCapture instance and exit")
     return ap.parse_args(argv)
@@ -163,6 +168,56 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.doctor:
         return run_doctor(as_json=args.as_json)
+
+    if args.snapshot or (args.scan_qr and not args.headless):
+        from .headless import grab_frame_bgra
+        from .media.snapshot import encode_bgra_to_png_native, scan_qr_from_bgra
+
+        raw, w, h = grab_frame_bgra(
+            device=args.device,
+            mode=args.mode or "1080p30",
+            test_pattern=bool(args.test_pattern),
+            profile=args.profile,
+        )
+        out_info = {"width": w, "height": h}
+        if args.snapshot:
+            png = encode_bgra_to_png_native(raw, w, h)
+            with open(args.snapshot, "wb") as f:
+                f.write(png)
+            out_info["snapshot"] = args.snapshot
+            out_info["bytes"] = len(png)
+        if args.scan_qr:
+            out_info["codes"] = [{"type": t, "symbol": s} for t, s in scan_qr_from_bgra(raw, w, h)]
+        if args.as_json:
+            print(json.dumps(out_info, indent=2), flush=True)
+        else:
+            print(f"[boringcapture] {out_info}", flush=True)
+        return 0
+
+    if args.record:
+        from .headless import record_headless
+
+        res = record_headless(
+            out_path=args.record,
+            duration_s=args.duration,
+            device=args.device,
+            mode=args.mode or "1080p30",
+            codec_policy=args.codec_policy or "auto",
+            test_pattern=bool(args.test_pattern),
+            include_audio=(args.audio is not False),
+        )
+        print(json.dumps(res) if args.as_json else f"[boringcapture] Recorded {res}", flush=True)
+        return 0
+
+    if args.headless:
+        from .headless import run_headless_hub
+
+        return run_headless_hub(
+            device=args.device,
+            mode=args.mode or "1080p30",
+            virtual_cam=(args.vcam is not False),
+            test_pattern=bool(args.test_pattern),
+        )
 
     if args.stop:
         n = stop_existing_instances()

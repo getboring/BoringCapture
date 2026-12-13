@@ -2,6 +2,17 @@
 
 All notable changes to **BoringCapture** are documented here.
 
+## [1.2.0] - 2026-12-13
+### Added
+- **Headless CLI Automation & Zero-`pip` MIT Python SDK (`boringcapture/headless.py`):** Display-free `--snapshot FILE.png`, `--scan-qr`, `--record FILE.{mp4,mkv} --duration SEC`, and `--headless --virtual-cam` daemon modes (run with `DISPLAY=` and `WAYLAND_DISPLAY=` unset), plus importable `CaptureSession`, `list_cards`, `grab_frame_png`, and `scan_qr` Python API.
+- **Universal Enterprise V4L2 HAL (`boringcapture/hal/v4l2.py`):** Expanded format support to 9 FourCCs (`MJPG`, `YUYV`, `UYVY`, `NV12`, `YU12`, `YV12`, `RGB3`, `BGR3`, `XR24`), `STEPWISE`/`CONTINUOUS` V4L2 frame-size and interval enumeration, SuperSpeed USB 2.0 port bottleneck warnings, and per-device (`VID:PID:serial`) saved profiles.
+- **Universal `1 Hz` Pixel-Variance No-Signal Detection & Idle Cursor Auto-Hide:** Works across all capture cards/resolutions and auto-hides the mouse cursor during fullscreen/borderless viewing.
+
+### Fixed
+- **Pre-Tee Deinterlace & Rotation:** Moved `deinterlace` and `videoflip` upstream of `tee name=vt` so Preview, Screenshots, PipeWire Virtual Camera, and Recordings all receive identical rotated/deinterlaced frames.
+- **Unified Single-Clock Audio-Tee Recording & Zero-Copy Virtual Cam:** Recordings now tap the live DSP-filtered audio `tee` (zero second `pulsesrc` drift, includes `60/120 Hz` Anti-Hum, with a 20 ms silence primer guard preventing `matroskamux` zero-audio EOS deadlocks), and Virtual Cam forwards C-level `Gst.Buffer.copy()` frames with zero Python byte-copying.
+- **Generic Android ADB Camera Intent:** Replaced hardcoded OpenCamera activity with standard `android.media.action.STILL_IMAGE_CAMERA` (plus configurable `adb_quick_app`).
+
 ## [1.1.0] - 2026-12-13
 ### Added
 - **100% GPL-Free & `libgstlibav`-Free Codec Ladder:** Removed `x264enc` (`GPL`) and `avenc_aac` (`libgstlibav.so` → GPL `libavcodec`/`libx264`). Recording and 30s Instant Replay now use a runtime-verified 4-tier permissive ladder (**VA-API/NVENC/V4L2 H.264** → **Cisco OpenH264 (`BSD`)** → **VP8 Realtime (`LGPL`/`BSD`)** → **Zero-CPU Lossless MJPEG Passthrough (`LGPL`)**) paired with direct **`opusenc`** (`gstreamer1.0-plugins-base`, `BSD-3-Clause` `libopus`).

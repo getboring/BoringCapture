@@ -107,9 +107,9 @@ def test_import_hygiene_and_x11_env_safety():
 
 def test_cli_fast_paths():
     out = subprocess.check_output([sys.executable, "-m", "boringcapture", "--version"], cwd=ROOT, text=True, timeout=5)
-    assert "BoringCapture 1.1.0" in out, f"Unexpected --version output: {out}"
+    assert "BoringCapture 1.2.0" in out, f"Unexpected --version output: {out}"
     help_out = subprocess.check_output([sys.executable, "-m", "boringcapture", "--help"], cwd=ROOT, text=True, timeout=5)
-    for flag in ("--virtual-cam", "--doctor", "--json", "--borderless", "--test-pattern", "--hud", "--codec-policy", "--no-config", "--output-dir"):
+    for flag in ("--virtual-cam", "--doctor", "--json", "--borderless", "--test-pattern", "--hud", "--codec-policy", "--no-config", "--output-dir", "--headless", "--snapshot", "--scan-qr", "--record", "--duration"):
         assert flag in help_out, f"Missing CLI flag {flag} in --help"
     print("[PASS] CLI --version and --help fast-paths")
 
@@ -220,8 +220,70 @@ def test_zipapp_out_of_tree_execution():
         copied = os.path.join(td, "boringcapture")
         shutil.copy2(dist_bin, copied)
         ver = subprocess.check_output([copied, "--version"], cwd=td, text=True, timeout=5)
-        assert "BoringCapture 1.1.0" in ver, ver
+        assert "BoringCapture 1.2.0" in ver, ver
     print("[PASS] Standalone zipapp build & out-of-tree execution")
+
+
+def test_phase2_hal_profiles_and_flatness():
+    from boringcapture import config
+    from boringcapture.hal.v4l2 import V4L2_TO_GST_FORMAT, expand_stepwise_fps, expand_stepwise_sizes
+    from boringcapture.media.pipelines import is_flat_bgra_frame
+
+    assert len(V4L2_TO_GST_FORMAT) >= 9
+    assert V4L2_TO_GST_FORMAT["YU12"] == "I420" and V4L2_TO_GST_FORMAT["RGB3"] == "RGB"
+    sizes = expand_stepwise_sizes(640, 1920, 16, 480, 1080, 8)
+    assert (1920, 1080) in sizes and (1280, 720) in sizes
+    fps = expand_stepwise_fps(1, 60, 1, 15)
+    assert 60 in fps and 30 in fps
+
+    cfg = config.default_settings()
+    card = {"dev": "/dev/video0", "vid": "345f", "pid": "2130", "serial": "ABC123"}
+    cfg["rotation"] = 90
+    config.save_device_profile(cfg, card)
+    cfg["rotation"] = 0
+    assert config.apply_device_profile(cfg, card) is True
+    assert cfg["rotation"] == 90
+
+    flat_black = bytes([7, 7, 7, 255] * 256)
+    is_flat, var, bgr = is_flat_bgra_frame(flat_black)
+    assert is_flat and var < 0.01 and bgr == (7, 7, 7)
+    colorful = b"".join(bytes((i % 256, (i * 3) % 256, (i * 7) % 256, 255)) for i in range(256))
+    is_flat2, var2, _ = is_flat_bgra_frame(colorful)
+    assert not is_flat2 and var2 > 100.0
+    print("[PASS] Phase 2 V4L2 STEPWISE/FourCC, per-device profiles & pixel-variance No-Signal")
+
+
+def test_phase2_headless_cli_and_sdk():
+    try:
+        from boringcapture import gi_env
+        gi_env.ensure_gst()
+    except SystemExit:
+        print("[SKIP] GStreamer not installed; skipping headless CLI/SDK test")
+        return
+
+    env = dict(os.environ)
+    env["DISPLAY"] = ""
+    env["WAYLAND_DISPLAY"] = ""
+    with tempfile.TemporaryDirectory(prefix="bc_headless_ci_") as td:
+        png_path = os.path.join(td, "snap.png")
+        mkv_path = os.path.join(td, "clip.mkv")
+        subprocess.check_call(
+            [sys.executable, "-m", "boringcapture", "--test-pattern", "--snapshot", png_path],
+            cwd=ROOT, env=env, timeout=15,
+        )
+        assert os.path.isfile(png_path) and open(png_path, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+
+        subprocess.check_call(
+            [sys.executable, "-m", "boringcapture", "--test-pattern", "--record", mkv_path, "--duration", "1.2", "--codec-policy", "royalty-free"],
+            cwd=ROOT, env=env, timeout=20,
+        )
+        assert os.path.isfile(mkv_path) and os.path.getsize(mkv_path) > 10000
+
+        import boringcapture
+        with boringcapture.CaptureSession(test_pattern=True, codec_policy="royalty-free") as sess:
+            raw_png, w, h = sess.snapshot_png()
+            assert raw_png[:8] == b"\x89PNG\r\n\x1a\n" and w == 1920 and h == 1080
+    print("[PASS] Display-free headless CLI (--snapshot / --record royalty-free) & CaptureSession SDK")
 
 
 if __name__ == "__main__":
@@ -233,4 +295,6 @@ if __name__ == "__main__":
     test_config_schema_v2_and_ephemeral_mode()
     test_encoder_licenses_zero_gpl()
     test_zipapp_out_of_tree_execution()
+    test_phase2_hal_profiles_and_flatness()
+    test_phase2_headless_cli_and_sdk()
     print("ALL CI CHECKS PASSED!")

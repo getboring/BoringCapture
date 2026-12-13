@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """BoringCapture — Standalone GTK4/Libadwaita + GStreamer VA-API Live HDMI Hub."""
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 APP_VERSION = __version__
 APP_ID = "io.github.getboring.BoringCapture"
 
@@ -23,3 +23,11 @@ MACRO_VIDS = {"534d", "345f"}
 
 REPLAY_MAX_SECONDS = 30.0
 REPLAY_MAX_BYTES = 120 * 1024 * 1024  # 120 MiB hard ceiling
+
+
+def __getattr__(name: str):
+    """Lazy public SDK re-exports (zero import-time GI or env side effects)."""
+    if name in ("CaptureSession", "grab_frame_bgra", "grab_frame_png", "list_cards", "record_headless", "scan_qr"):
+        from . import headless
+        return getattr(headless, name)
+    raise AttributeError(f"module 'boringcapture' has no attribute {name!r}")

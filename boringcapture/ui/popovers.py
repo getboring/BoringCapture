@@ -281,9 +281,13 @@ def build_remote_popover(win):
     box.append(nav)
 
     apps = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
-    b_cam = gtk.Button(label="Open Camera")
+    b_cam = gtk.Button(label="Camera")
     b_cam.set_hexpand(True)
-    b_cam.connect("clicked", lambda *_: win._send_adb(["shell", "am", "start", "-n", "net.sourceforge.opencamera/.MainActivity"]))
+    quick_app = (win.cfg.get("adb_quick_app") or "").strip()
+    if quick_app:
+        b_cam.connect("clicked", lambda *_: win._send_adb(["shell", "am", "start", "-n", quick_app]))
+    else:
+        b_cam.connect("clicked", lambda *_: win._send_adb(["shell", "am", "start", "-a", "android.media.action.STILL_IMAGE_CAMERA"]))
     b_set = gtk.Button(label="Settings")
     b_set.set_hexpand(True)
     b_set.connect("clicked", lambda *_: win._send_adb(["shell", "am", "start", "-a", "android.settings.SETTINGS"]))

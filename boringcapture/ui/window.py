@@ -24,6 +24,7 @@ from ..hal.adb import detect_adb_device, send_adb_async
 from ..hal.audio import find_audio_source, list_audio_sinks
 from ..hal.hid_ms2109 import probe_ms2109_hidraw
 from ..hal.v4l2 import (
+    V4L2_TO_GST_FORMAT,
     discover_capture_cards,
     enumerate_v4l2_modes,
     find_device_holder,
@@ -32,7 +33,7 @@ from ..hal.v4l2 import (
     set_procamp,
 )
 from ..media.encoders import iter_video_encoder_candidates, select_audio_encoder
-from ..media.pipelines import safe_teardown_gst
+from ..media.pipelines import is_flat_bgra_frame, make_silence_pcm_buffer, safe_teardown_gst
 from ..media.snapshot import encode_bgra_to_png_native, extract_sample_bgra, scan_qr_from_bgra
 from ..recovery import RecoveryBackoff
 from .dialogs import show_shortcuts_dialog
@@ -92,6 +93,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.vsink = None
         self.rec_valve = None
         self.rec_appsink = None
+        self.arec_valve = None
+        self.arec_appsink = None
         self.vcam_valve = None
         self.vcam_appsink = None
         self.vcam_pipe = None
@@ -128,17 +131,23 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.last_fps_ts = time.monotonic()
         self.measured_fps = 0.0
         self.no_signal_streak = 0
+        self.flat_frame_streak = 0
+        self._last_flat_bgr = None
         self.is_no_signal = False
         self.last_audio_ts = 0.0
         self.audio_alive = False
         self.replay_buf = collections.deque()
         self.replay_bytes = 0
+        self.replay_audio_buf = collections.deque()
+        self.replay_audio_bytes = 0
         self.replay_saving = False
 
         # Live single-decode recording state
         self.recording = False
         self.rec_pipe = None
         self.rec_appsrc = None
+        self.rec_audio_appsrc = None
+        self.rec_audio_packets = 0
         self.rec_path = None
         self.rec_start_mono = 0.0
         self.rec_frame_idx = 0
@@ -172,6 +181,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         mkey = self.cfg.get("mode", "1080p30")
         w, h, fps, fmt = MODES.get(mkey, MODES["1080p30"])
         return (w, h, fps, fmt, mkey)
+
+    def _output_dimensions(self, w: int, h: int) -> tuple[int, int]:
+        rot_deg = int(self.cfg.get("rotation", 0))
+        return (h, w) if rot_deg in (90, 270) else (w, h)
 
     def _install_css(self):
         css = b"""
@@ -556,6 +569,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         else:
             self._cancel_header_hide()
             self.header_revealer.set_reveal_child(True)
+            self.picture.set_cursor_from_name(None)
 
     def _apply_borderless(self, enabled: bool):
         self.set_decorated(not enabled)
@@ -564,6 +578,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         elif not self._is_fullscreen:
             self._cancel_header_hide()
             self.header_revealer.set_reveal_child(True)
+            self.picture.set_cursor_from_name(None)
 
     def _apply_aspect_mode(self):
         mode = self.cfg.get("aspect_mode", "contain")
@@ -585,9 +600,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
     def _on_pointer_motion(self, _ctrl, _x, y):
         if not self._should_autohide_header():
             return
+        self.picture.set_cursor_from_name(None)
         if y < 64:
             self.header_revealer.set_reveal_child(True)
-            self._schedule_header_hide(2500)
+        self._schedule_header_hide(2500)
 
     def _any_popover_open(self) -> bool:
         return any(btn.get_active() for btn in (self.btn_audio, self.btn_view, self.btn_color, self.btn_remote))
@@ -599,6 +615,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self.header_hide_id = None
             if self._should_autohide_header() and not self._any_popover_open():
                 self.header_revealer.set_reveal_child(False)
+                self.picture.set_cursor_from_name("none")
             return False
 
         self.header_hide_id = GLib.timeout_add(ms, _hide)
@@ -661,12 +678,19 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.vsink = None
         self.rec_valve = None
         self.rec_appsink = None
+        self.arec_valve = None
+        self.arec_appsink = None
         self.vcam_valve = None
         self.vcam_appsink = None
         self._teardown_audio()
         gc.collect()
 
     def _teardown_audio(self):
+        if self.arec_appsink is not None:
+            try:
+                self.arec_appsink.disconnect_by_func(self._on_rec_audio_sample)
+            except Exception:
+                pass
         if self.apipe is not None:
             try:
                 bus = self.apipe.get_bus()
@@ -679,6 +703,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.psrc = None
         self.avol = None
         self.aqueue = None
+        self.arec_valve = None
+        self.arec_appsink = None
 
     def _refresh_card_and_mode_dropdowns(self):
         self._updating_dropdowns = True
@@ -780,7 +806,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.hid_info = probe_ms2109_hidraw() if card.get("is_macro") else {}
 
         speed_txt = f" · {card['speed']} Mbps" if card.get("speed") else ""
-        self.title_widget.set_subtitle(f"{card['label']} ({card['dev']}{speed_txt})")
+        bottleneck_txt = " · USB 2.0 port (use USB 3.0)" if card.get("usb_bottleneck") else ""
+        self.title_widget.set_subtitle(f"{card['label']} ({card['dev']}{speed_txt}{bottleneck_txt})")
 
         try:
             ranges = query_procamp_ranges(card["dev"])
@@ -797,6 +824,21 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             return False
 
         w, h, fps, fmt, mode_lbl = self._active_mode_tuple()
+        # Universal 1 Hz pixel-variance No-Signal check for non-MacroSilicon cards & raw modes
+        if self.vpipe is not None and not getattr(self.cli_args, "test_pattern", False):
+            is_macro = bool(self.active_card and self.active_card.get("is_macro"))
+            if not is_macro or fmt != "MJPG":
+                frame = self._grab_live_bgra()
+                if frame is not None:
+                    is_flat, _var, mean_bgr = is_flat_bgra_frame(frame[0])
+                    if is_flat and (self._last_flat_bgr is None or self._last_flat_bgr == mean_bgr):
+                        self.flat_frame_streak += 1
+                        self._last_flat_bgr = mean_bgr
+                    else:
+                        self.flat_frame_streak = 0
+                        self._last_flat_bgr = None
+                    if self.flat_frame_streak >= 5:
+                        no_sig = True
         use_va = (
             (fmt == "MJPG")
             and (w % 64 == 0)
@@ -867,7 +909,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             )
             conv_base = "vapostproc ! video/x-raw,format=BGRA" if use_va else "videoconvert ! video/x-raw,format=BGRA"
         else:
-            gst_fmt = "YUY2" if fmt == "YUYV" else fmt
+            gst_fmt = V4L2_TO_GST_FORMAT.get(fmt, "YUY2" if fmt == "YUYV" else fmt)
             src_chain = (
                 f"v4l2src name=vsrc device={dev} io-mode=mmap ! "
                 f"video/x-raw,format={gst_fmt},width={w},height={h},framerate={fps}/1 ! "
@@ -875,6 +917,12 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                 f"queue leaky=downstream max-size-buffers=2"
             )
             conv_base = "vapostproc ! video/x-raw,format=BGRA" if use_va else "videoconvert ! video/x-raw,format=BGRA"
+
+        # Place deinterlace + rotation UPSTREAM of tee so Preview, Screenshots, Virtual Cam,
+        # and Recordings all receive identical transformed frames (0% extra cost when off).
+        pre_tee_xform = ""
+        if deint_el or rot_el:
+            pre_tee_xform = f" ! videoconvert ! {deint_el}{rot_el}videoconvert ! video/x-raw,format=BGRA"
 
         # Single hardware decode + single vapostproc BEFORE tee so radeonsi VA-API
         # VAMemory surfaces are never shared concurrently across multiple vapostproc threads.
@@ -892,9 +940,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         )
 
         desc = (
-            f"{src_chain} ! {conv_base} ! tee name=vt "
+            f"{src_chain} ! {conv_base}{pre_tee_xform} ! tee name=vt "
             f"vt. ! queue leaky=downstream max-size-buffers=2 ! "
-            f"{deint_el}{rot_el}"
             f"gtk4paintablesink name=vsink sync=false enable-last-sample=true "
             f"{rec_branch}"
             f"{vcam_branch}"
@@ -953,7 +1000,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.vcam_valve = vcam_valve
         self.vcam_appsink = vcam_appsink
         if vcam_on:
-            self._start_vcam_pipe(w, h, fps)
+            out_w, out_h = self._output_dimensions(w, h)
+            self._start_vcam_pipe(out_w, out_h, fps)
         self.frame_count = 0
         self.eco_dropped_frames = 0
         self.eco_active = False
@@ -1115,12 +1163,16 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         desc = (
             f'pulsesrc name=psrc device="{src}" buffer-time=40000 latency-time=10000 '
             f'client-name="BoringCapture" ! '
-            f'audio/x-raw,format=S16LE,rate=48000,channels=2 ! '
+            f'audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! '
             f'{dsp_chain}'
             f'tee name=at '
             f'at. ! queue name=aqueue min-threshold-time={delay_ns} max-size-time=400000000 leaky=downstream ! '
             f'volume name=avol volume={vol:.2f} mute={"true" if muted else "false"} ! '
-            f'pulsesink {sink_prop}sync=false buffer-time=40000 latency-time=10000 client-name="BoringCapture"'
+            f'pulsesink {sink_prop}sync=false buffer-time=40000 latency-time=10000 client-name="BoringCapture" '
+            f'at. ! valve name=arec_valve drop=true ! '
+            f'queue leaky=downstream max-size-time=300000000 ! '
+            f'audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! '
+            f'appsink name=arec_appsink emit-signals=true sync=false async=false max-buffers=16 drop=true'
             f'{vmic_branch}'
         )
         try:
@@ -1143,6 +1195,12 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.psrc = pipe.get_by_name("psrc")
         self.avol = pipe.get_by_name("avol")
         self.aqueue = pipe.get_by_name("aqueue")
+        self.arec_valve = pipe.get_by_name("arec_valve")
+        self.arec_appsink = pipe.get_by_name("arec_appsink")
+        if self.arec_appsink is not None:
+            self.arec_appsink.connect("new-sample", self._on_rec_audio_sample)
+        if self.recording and self.arec_valve is not None:
+            self.arec_valve.set_property("drop", False)
         self.last_audio_ts = 0.0
         self.audio_alive = False
         if self.psrc is not None:
@@ -1224,7 +1282,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self._stop_vcam_pipe()
         if self.cfg.get("vcam_enabled") and self.vpipe is not None:
             w, h, fps, _fmt, _lbl = self._active_mode_tuple()
-            GLib.timeout_add(150, lambda: (self._start_vcam_pipe(w, h, fps) if (self.cfg.get("vcam_enabled") and self.vpipe is not None) else None, False)[-1])
+            out_w, out_h = self._output_dimensions(w, h)
+            GLib.timeout_add(150, lambda: (self._start_vcam_pipe(out_w, out_h, fps) if (self.cfg.get("vcam_enabled") and self.vpipe is not None) else None, False)[-1])
 
     def _on_vcam_raw_sample(self, appsink):
         sample = appsink.emit("pull-sample")
@@ -1239,18 +1298,11 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             dur = int(Gst.SECOND // max(1, fps))
         buf = sample.get_buffer()
         if buf is not None:
-            ok, mi = buf.map(Gst.MapFlags.READ)
-            if ok:
-                try:
-                    data = bytes(mi.data)
-                finally:
-                    buf.unmap(mi)
-                out_buf = Gst.Buffer.new_allocate(None, len(data), None)
-                out_buf.fill(0, data)
-                out_buf.pts = pts
-                out_buf.dts = pts
-                out_buf.duration = dur
-                csrc.emit("push-buffer", out_buf)
+            out_buf = buf.copy()
+            out_buf.pts = pts
+            out_buf.dts = pts
+            out_buf.duration = dur
+            csrc.emit("push-buffer", out_buf)
         return Gst.FlowReturn.OK
 
     def _on_audio_bus_error(self, _bus, msg):
@@ -1332,7 +1384,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self.show_toast("Live HDMI Hub ON — 'BoringCapture Camera' + 'BoringCapture Mic' ready in PipeWire", timeout=4)
             if self.vpipe is not None:
                 w, h, fps, _fmt, _lbl = self._active_mode_tuple()
-                self._start_vcam_pipe(w, h, fps)
+                out_w, out_h = self._output_dimensions(w, h)
+                self._start_vcam_pipe(out_w, out_h, fps)
                 if self.audio_source_name:
                     self._launch_audio_pipeline(self.audio_source_name)
                 elif not getattr(self.cli_args, "test_pattern", False):
@@ -1716,6 +1769,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         os.makedirs(rec_dir, exist_ok=True)
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         w, h, fps, _fmt, _lbl = self._active_mode_tuple()
+        out_w, out_h = self._output_dimensions(w, h)
 
         prefer_hw = self.decoder_label == "VA-API"
         policy = self.cfg.get("codec_policy", "auto")
@@ -1723,16 +1777,20 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             prefer_hw=prefer_hw, source_is_mjpeg=False, codec_policy=policy
         )
         aud_spec = select_audio_encoder()
-        src = self.audio_source_name or (find_audio_source(self.active_card) if self.active_card else None)
+        # Tap live DSP-filtered audio tee on the same clock (zero second pulsesrc drift!)
         include_audio = bool(
-            src and self.audio_alive and (time.monotonic() - self.last_audio_ts) < 2.5 and aud_spec is not None
+            self.apipe is not None
+            and self.arec_valve is not None
+            and self.audio_alive
+            and (time.monotonic() - self.last_audio_ts) < 2.5
+            and aud_spec is not None
         )
         audio_part = ""
         if include_audio and aud_spec is not None:
             audio_part = (
-                f' pulsesrc device="{src}" do-timestamp=true ! '
-                f'audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! '
-                f'queue max-size-time=500000000 ! {aud_spec.gst_chain} ! mux.'
+                f' appsrc name=arsrc is-live=true format=time do-timestamp=false '
+                f'caps="audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2" ! '
+                f'queue max-size-time=500000000 ! {aud_spec.gst_chain} ! queue ! mux.'
             )
 
         rpipe = None
@@ -1742,9 +1800,9 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             cand_path = os.path.join(rec_dir, f"boringcapture_{ts}.{spec.container_ext}")
             desc = (
                 f'appsrc name=rsrc is-live=true format=time do-timestamp=false '
-                f'caps="video/x-raw,format=BGRA,width={w},height={h},framerate={fps}/1" ! '
+                f'caps="video/x-raw,format=BGRA,width={out_w},height={out_h},framerate={fps}/1" ! '
                 f'queue max-size-buffers=8 leaky=downstream ! '
-                f'{spec.gst_chain} ! mux. '
+                f'{spec.gst_chain} ! queue ! mux. '
                 f'{spec.mux_chain} ! filesink location="{cand_path}"'
                 f'{audio_part}'
             )
@@ -1767,15 +1825,20 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             return
 
         rsrc = rpipe.get_by_name("rsrc")
+        arsrc = rpipe.get_by_name("arsrc") if include_audio else None
         with self.rec_lock:
             self.rec_pipe = rpipe
             self.rec_appsrc = rsrc
+            self.rec_audio_appsrc = arsrc
+            self.rec_audio_packets = 0
             self.rec_path = out_path
             self.rec_start_mono = time.monotonic()
             self.rec_frame_idx = 0
             self.recording = True
 
         self.rec_valve.set_property("drop", False)
+        if include_audio and self.arec_valve is not None:
+            self.arec_valve.set_property("drop", False)
         self.btn_rec.add_css_class("rec-active")
         self.rec_label.set_label("00:00")
         aud_tag = f"+ {aud_spec.label}" if (include_audio and aud_spec) else "(video-only)"
@@ -1802,10 +1865,33 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             rsrc.emit("push-buffer", out_buf)
         return Gst.FlowReturn.OK
 
+    def _on_rec_audio_sample(self, appsink):
+        sample = appsink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.OK
+        with self.rec_lock:
+            if not self.recording or self.rec_audio_appsrc is None:
+                return Gst.FlowReturn.OK
+            arsrc = self.rec_audio_appsrc
+            pts = int((time.monotonic() - self.rec_start_mono) * Gst.SECOND)
+            self.rec_audio_packets += 1
+        buf = sample.get_buffer()
+        if buf is not None:
+            out_buf = buf.copy()
+            out_buf.pts = pts
+            out_buf.dts = pts
+            arsrc.emit("push-buffer", out_buf)
+        return Gst.FlowReturn.OK
+
     def _stop_recording(self, silent: bool = False, wait: bool = False):
         if self.rec_valve is not None:
             try:
                 self.rec_valve.set_property("drop", True)
+            except Exception:
+                pass
+        if self.arec_valve is not None:
+            try:
+                self.arec_valve.set_property("drop", True)
             except Exception:
                 pass
         with self.rec_lock:
@@ -1814,15 +1900,22 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self.recording = False
             rpipe = self.rec_pipe
             rsrc = self.rec_appsrc
+            arsrc = self.rec_audio_appsrc
+            audio_pkts = self.rec_audio_packets
             out_path = self.rec_path
             self.rec_pipe = None
             self.rec_appsrc = None
+            self.rec_audio_appsrc = None
 
         self.btn_rec.remove_css_class("rec-active")
         self.rec_label.set_label("Rec")
 
         def _finalize():
             try:
+                if arsrc is not None:
+                    if audio_pkts == 0:
+                        arsrc.emit("push-buffer", make_silence_pcm_buffer(20, 0))
+                    arsrc.emit("end-of-stream")
                 if rsrc is not None:
                     rsrc.emit("end-of-stream")
                 if rpipe is not None:
@@ -1906,6 +1999,21 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             rep_sec = (self.replay_buf[-1][0] - self.replay_buf[0][0]) if rep_cnt >= 2 else 0.0
 
         w, h, fps, fmt, mode_lbl = self._active_mode_tuple()
+        # Universal 1 Hz pixel-variance No-Signal check for non-MacroSilicon cards & raw modes
+        if self.vpipe is not None and not getattr(self.cli_args, "test_pattern", False):
+            is_macro = bool(self.active_card and self.active_card.get("is_macro"))
+            if not is_macro or fmt != "MJPG":
+                frame = self._grab_live_bgra()
+                if frame is not None:
+                    is_flat, _var, mean_bgr = is_flat_bgra_frame(frame[0])
+                    if is_flat and (self._last_flat_bgr is None or self._last_flat_bgr == mean_bgr):
+                        self.flat_frame_streak += 1
+                        self._last_flat_bgr = mean_bgr
+                    else:
+                        self.flat_frame_streak = 0
+                        self._last_flat_bgr = None
+                    if self.flat_frame_streak >= 5:
+                        no_sig = True
         hub_tag = " · HUB" if self.cfg.get("vcam_enabled") else ""
         if self.vpipe is not None:
             self._update_inhibit(not no_sig)

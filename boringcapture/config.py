@@ -106,6 +106,56 @@ def default_settings() -> dict:
         "borderless": False,
         "window_w": 1280,
         "window_h": 768,
+        "adb_quick_app": "",
+        "device_profiles": {},
+    }
+
+
+DEVICE_PROFILE_KEYS = ("mode", "custom_mode", "profile", "procamp", "audio_delay_ms", "deinterlace", "rotation")
+
+
+def get_card_fingerprint(card: dict | None) -> str | None:
+    if not card or card.get("dev") == "test-pattern":
+        return None
+    fp = card.get("fingerprint")
+    if fp:
+        return str(fp)
+    vid = (card.get("vid") or "").lower()
+    pid = (card.get("pid") or "").lower()
+    if vid and pid:
+        return f"{vid}:{pid}:{card.get('serial') or card.get('usb_port') or card.get('dev')}"
+    return str(card.get("name") or card.get("dev") or "") or None
+
+
+def apply_device_profile(cfg: dict, card: dict | None) -> bool:
+    """Apply saved per-card profile onto cfg if one exists; returns True if applied."""
+    fp = get_card_fingerprint(card)
+    if not fp:
+        return False
+    profiles = cfg.get("device_profiles")
+    if not isinstance(profiles, dict) or fp not in profiles:
+        return False
+    prof = profiles[fp]
+    if not isinstance(prof, dict):
+        return False
+    for k in DEVICE_PROFILE_KEYS:
+        if k in prof:
+            cfg[k] = dict(prof[k]) if isinstance(prof[k], dict) else prof[k]
+    return True
+
+
+def save_device_profile(cfg: dict, card: dict | None) -> None:
+    """Persist current card-specific settings under cfg['device_profiles'][fingerprint]."""
+    fp = get_card_fingerprint(card)
+    if not fp:
+        return
+    profiles = cfg.get("device_profiles")
+    if not isinstance(profiles, dict):
+        profiles = {}
+        cfg["device_profiles"] = profiles
+    profiles[fp] = {
+        k: (dict(cfg[k]) if isinstance(cfg.get(k), dict) else cfg.get(k))
+        for k in DEVICE_PROFILE_KEYS
     }
 
 

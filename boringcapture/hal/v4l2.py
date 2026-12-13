@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Pure-kernel V4L2 capture card discovery, mode enumeration, ProcAmp, and EBUSY inspection."""
+"""Pure-kernel V4L2 capture card discovery, universal mode enumeration, ProcAmp, and EBUSY inspection."""
 
 import fcntl
 import glob
@@ -14,6 +14,38 @@ CTRL_IDS = {
     "saturation": 0x00980902,
     "hue":        0x00980903,
 }
+
+# Verified V4L2 FourCC -> GStreamer video/x-raw format (or image/jpeg for MJPG)
+V4L2_TO_GST_FORMAT = {
+    "MJPG": "image/jpeg",
+    "YUYV": "YUY2",
+    "UYVY": "UYVY",
+    "NV12": "NV12",
+    "YU12": "I420",
+    "YV12": "YV12",
+    "RGB3": "RGB",
+    "BGR3": "BGR",
+    "XR24": "BGRx",
+}
+
+# Known USB 3.x capture card VID:PIDs that should warn when enumerated on a 480 Mbps USB 2.0 port
+SUPERSPEED_CAPTURE_IDS = {
+    ("345f", "2130"),  # MacroSilicon MS2130 USB 3.0
+    ("534d", "2130"),  # MacroSilicon MS2130 variant
+    ("0fd9", "0066"),  # Elgato Cam Link 4K
+    ("0fd9", "007b"),  # Elgato Cam Link 4K rev 2
+    ("2935", "0001"),  # Magewell USB Capture HDMI
+}
+
+STANDARD_SIZES = (
+    (3840, 2160),
+    (2560, 1440),
+    (1920, 1080),
+    (1280, 720),
+    (720, 480),
+    (640, 480),
+)
+STANDARD_FPS = (60, 50, 30, 25)
 
 
 def _iowr(t: str, nr: int, size: int) -> int:
@@ -37,6 +69,39 @@ def read_sysfs_text(path: str, default: str = "") -> str:
         return default
 
 
+def _parse_usb_version(ver_txt: str) -> float:
+    try:
+        return float((ver_txt or "").strip())
+    except ValueError:
+        return 0.0
+
+
+def expand_stepwise_sizes(min_w: int, max_w: int, step_w: int, min_h: int, max_h: int, step_h: int) -> list[tuple[int, int]]:
+    """Expand V4L2 STEPWISE/CONTINUOUS frame size bounds into standard broadcast resolutions."""
+    sw = max(1, step_w)
+    sh = max(1, step_h)
+    found = []
+    for w, h in STANDARD_SIZES:
+        if min_w <= w <= max_w and min_h <= h <= max_h:
+            if ((w - min_w) % sw == 0) and ((h - min_h) % sh == 0):
+                found.append((w, h))
+    if not found and max_w >= 640 and max_h >= 480:
+        found.append((max_w, max_h))
+    return found
+
+
+def expand_stepwise_fps(min_n: int, min_d: int, max_n: int, max_d: int) -> list[int]:
+    """Expand V4L2 STEPWISE/CONTINUOUS frame interval bounds into standard framerates."""
+    if min_n <= 0 or min_d <= 0 or max_n <= 0 or max_d <= 0:
+        return [30]
+    max_fps = min_d / min_n
+    min_fps = max_d / max_n
+    fps_vals = [f for f in STANDARD_FPS if min_fps - 0.5 <= f <= max_fps + 0.5]
+    if not fps_vals:
+        fps_vals = [max(15, min(60, int(round(max_fps))))]
+    return fps_vals
+
+
 def discover_capture_cards() -> list[dict]:
     """Return list of dicts for V4L2 video capture devices, MacroSilicon first."""
     cards = []
@@ -51,6 +116,7 @@ def discover_capture_cards() -> list[dict]:
             dev_node = "/dev/" + os.path.basename(vdir)
             real = os.path.realpath(os.path.join(vdir, "device"))
             vid = pid = busnum = devnum = usb_sys = speed = pwr_ctrl = pwr_stat = ""
+            serial = usb_ver = usb_port = ""
             cur = real
             for _ in range(6):
                 vf = os.path.join(cur, "idVendor")
@@ -61,15 +127,24 @@ def discover_capture_cards() -> list[dict]:
                     busnum = read_sysfs_text(os.path.join(cur, "busnum"))
                     devnum = read_sysfs_text(os.path.join(cur, "devnum"))
                     speed = read_sysfs_text(os.path.join(cur, "speed"))
+                    usb_ver = read_sysfs_text(os.path.join(cur, "version"))
+                    serial = read_sysfs_text(os.path.join(cur, "serial"))
                     pwr_ctrl = read_sysfs_text(os.path.join(cur, "power", "control"))
                     pwr_stat = read_sysfs_text(os.path.join(cur, "power", "runtime_status"))
                     usb_sys = cur
+                    usb_port = os.path.basename(cur)
                     break
                 parent = os.path.dirname(cur)
                 if parent == cur:
                     break
                 cur = parent
             is_macro = vid in MACRO_VIDS
+            is_ss_card = (_parse_usb_version(usb_ver) >= 3.0) or ((vid, pid) in SUPERSPEED_CAPTURE_IDS)
+            usb_bottleneck = bool(is_ss_card and speed == "480")
+            if vid and pid:
+                fingerprint = f"{vid}:{pid}:{serial or usb_port or os.path.basename(vdir)}"
+            else:
+                fingerprint = name or os.path.basename(vdir)
             label = f"MacroSilicon {vid}:{pid}" if is_macro else f"{name} ({os.path.basename(vdir)})"
             cards.append({
                 "dev": dev_node,
@@ -80,7 +155,12 @@ def discover_capture_cards() -> list[dict]:
                 "busnum": busnum,
                 "devnum": devnum,
                 "usb_sys": usb_sys,
+                "usb_port": usb_port,
+                "usb_version": usb_ver,
+                "serial": serial,
+                "fingerprint": fingerprint,
                 "speed": speed,
+                "usb_bottleneck": usb_bottleneck,
                 "power_control": pwr_ctrl,
                 "runtime_status": pwr_stat,
                 "is_macro": is_macro,
@@ -101,10 +181,38 @@ def find_v4l2loopback_device() -> str | None:
     return None
 
 
+def _enum_fps_for_size(fd: int, pixfmt: int, w: int, h: int) -> list[int]:
+    fidx = 0
+    fps_vals: list[int] = []
+    while fidx < 16:
+        fb = bytearray(52)
+        struct.pack_into("IIII", fb, 0, fidx, pixfmt, w, h)
+        try:
+            fcntl.ioctl(fd, VIDIOC_ENUM_FRAMEINTERVALS, fb)
+        except OSError:
+            break
+        ftype = struct.unpack_from("I", fb, 16)[0]
+        if ftype == 1:  # DISCRETE
+            num, den = struct.unpack_from("II", fb, 20)
+            if num > 0:
+                fps = int(round(den / num))
+                if fps >= 15 and fps not in fps_vals:
+                    fps_vals.append(fps)
+        elif ftype in (2, 3):  # CONTINUOUS / STEPWISE
+            min_n, min_d, max_n, max_d = struct.unpack_from("IIII", fb, 20)
+            for fps in expand_stepwise_fps(min_n, min_d, max_n, max_d):
+                if fps not in fps_vals:
+                    fps_vals.append(fps)
+            break
+        fidx += 1
+    return sorted(fps_vals, reverse=True)[:3]
+
+
 def enumerate_v4l2_modes(dev: str) -> list[dict]:
     """Enumerate supported V4L2 capture modes (fmt, w, h, fps), ranked by usefulness.
 
-    Pure kernel ioctls (zero v4l2-ctl dependency). Adapted from D35P4C1T0/capture-view (MIT).
+    Supports all 9 common consumer/enterprise FourCCs and DISCRETE + STEPWISE/CONTINUOUS
+    frame sizes & intervals via pure kernel ioctls (zero v4l2-ctl dependency).
     """
     modes = []
     try:
@@ -113,7 +221,7 @@ def enumerate_v4l2_modes(dev: str) -> list[dict]:
         return modes
     try:
         idx = 0
-        while idx < 16:
+        while idx < 24:
             buf = bytearray(64)
             struct.pack_into("II", buf, 0, idx, V4L2_BUF_TYPE_VIDEO_CAPTURE)
             try:
@@ -122,7 +230,7 @@ def enumerate_v4l2_modes(dev: str) -> list[dict]:
                 break
             _, _, _flags, _desc, pixfmt = struct.unpack_from("III32sI", buf, 0)
             fourcc = struct.pack("<I", pixfmt).decode("ascii", errors="replace").strip()
-            if fourcc in ("MJPG", "YUYV", "NV12"):
+            if fourcc in V4L2_TO_GST_FORMAT:
                 sidx = 0
                 while sidx < 32:
                     sb = bytearray(44)
@@ -131,25 +239,18 @@ def enumerate_v4l2_modes(dev: str) -> list[dict]:
                         fcntl.ioctl(fd, VIDIOC_ENUM_FRAMESIZES, sb)
                     except OSError:
                         break
-                    _, _, stype, w, h = struct.unpack_from("IIIII", sb, 0)
-                    if stype == 1 and w >= 640 and h >= 480:
-                        fidx = 0
-                        fps_vals = []
-                        while fidx < 16:
-                            fb = bytearray(52)
-                            struct.pack_into("IIII", fb, 0, fidx, pixfmt, w, h)
-                            try:
-                                fcntl.ioctl(fd, VIDIOC_ENUM_FRAMEINTERVALS, fb)
-                            except OSError:
-                                break
-                            _, _, _, _, ftype, num, den = struct.unpack_from("IIIIIII", fb, 0)
-                            if ftype == 1 and num > 0:
-                                fps = int(round(den / num))
-                                if fps >= 15 and fps not in fps_vals:
-                                    fps_vals.append(fps)
-                            fidx += 1
-                        for fps in sorted(fps_vals, reverse=True)[:3]:
-                            modes.append({"fmt": fourcc, "w": w, "h": h, "fps": fps})
+                    stype = struct.unpack_from("I", sb, 8)[0]
+                    if stype == 1:  # DISCRETE
+                        w, h = struct.unpack_from("II", sb, 12)
+                        if w >= 640 and h >= 480:
+                            for fps in _enum_fps_for_size(fd, pixfmt, w, h):
+                                modes.append({"fmt": fourcc, "w": w, "h": h, "fps": fps})
+                    elif stype in (2, 3):  # CONTINUOUS / STEPWISE
+                        min_w, max_w, step_w, min_h, max_h, step_h = struct.unpack_from("IIIIII", sb, 12)
+                        for w, h in expand_stepwise_sizes(min_w, max_w, step_w, min_h, max_h, step_h):
+                            for fps in _enum_fps_for_size(fd, pixfmt, w, h):
+                                modes.append({"fmt": fourcc, "w": w, "h": h, "fps": fps})
+                        break
                     sidx += 1
             idx += 1
     finally:
@@ -164,7 +265,7 @@ def enumerate_v4l2_modes(dev: str) -> list[dict]:
             uniq.append(m)
 
     def _score(m):
-        fmt_rank = {"NV12": 3, "YUYV": 2, "MJPG": 1}.get(m["fmt"], 0)
+        fmt_rank = {"NV12": 4, "YUYV": 3, "UYVY": 3, "YU12": 3, "YV12": 2, "RGB3": 2, "BGR3": 2, "XR24": 2, "MJPG": 1}.get(m["fmt"], 0)
         smooth = 1 if m["fps"] >= 25 else 0
         return (smooth, m["w"] * m["h"] * min(m["fps"], 60), fmt_rank)
 
@@ -226,7 +327,6 @@ def find_device_holder(dev: str) -> str:
     """Best-effort check of which non-daemon app holds /dev/videoX if open fails with EBUSY."""
     target = os.path.realpath(dev)
     me = os.getpid()
-    # PipeWire / WirePlumber keep a passive monitoring fd on V4L2 nodes without locking streaming
     passive_daemons = {"pipewire", "wireplumber", "xdg-desktop-por"}
     holders = []
     for entry in os.listdir("/proc"):
