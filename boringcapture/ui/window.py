@@ -1022,6 +1022,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         with self.frame_lock:
             self.replay_buf.clear()
             self.replay_bytes = 0
+            self.replay_audio_buf.clear()
+            self.replay_audio_bytes = 0
 
         if use_va:
             def _verify_paintable():
@@ -1145,9 +1147,6 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         if self.audio_retry_id is not None:
             GLib.source_remove(self.audio_retry_id)
             self.audio_retry_id = None
-        if self._verify_timer_id is not None:
-            GLib.source_remove(self._verify_timer_id)
-            self._verify_timer_id = None
         want_local = bool(self.cfg["audio_enabled"] and not self.cfg["muted"])
         want_vmic = bool(self.cfg.get("vcam_enabled", False))
         if (not want_local and not want_vmic) or not self.active_card:
@@ -2295,14 +2294,14 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             if w >= 400 and h >= 300:
                 self.cfg["window_w"] = w
                 self.cfg["window_h"] = h
-        for tid in (self.watchdog_id, self.stats_id, self.adb_poll_id, self._save_timer_id, self._procamp_timer_id, self._delay_timer_id):
+        for tid in (self.watchdog_id, self.stats_id, self.adb_poll_id, self._save_timer_id, self._procamp_timer_id, self._delay_timer_id, self.header_hide_id):
             if tid:
                 try:
                     GLib.source_remove(tid)
                 except Exception:
                     pass
         self.watchdog_id = self.stats_id = self.adb_poll_id = None
-        self._save_timer_id = self._procamp_timer_id = self._delay_timer_id = None
+        self._save_timer_id = self._procamp_timer_id = self._delay_timer_id = self.header_hide_id = None
         self._persist_settings()
         self._update_inhibit(False)
         self._teardown_pipelines()

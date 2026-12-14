@@ -265,13 +265,22 @@ def test_phase2_headless_cli_and_sdk():
     env["DISPLAY"] = ""
     env["WAYLAND_DISPLAY"] = ""
     with tempfile.TemporaryDirectory(prefix="bc_headless_ci_") as td:
-        png_path = os.path.join(td, "snap.png")
+        png_path = os.path.join(td, "nested", "snap.png")
         mkv_path = os.path.join(td, "clip.mkv")
         subprocess.check_call(
             [sys.executable, "-m", "boringcapture", "--test-pattern", "--snapshot", png_path],
             cwd=ROOT, env=env, timeout=15,
         )
         assert os.path.isfile(png_path) and open(png_path, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+
+        # Clean JSON error handling (exit 1, zero raw traceback) on missing device
+        bad_run = subprocess.run(
+            [sys.executable, "-m", "boringcapture", "--device", "/dev/video99", "--snapshot", os.path.join(td, "fail.png"), "--json"],
+            cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
+        )
+        assert bad_run.returncode == 1 and "Traceback" not in bad_run.stderr
+        err_obj = json.loads(bad_run.stderr.strip())
+        assert "error" in err_obj and err_obj["error"]
 
         subprocess.check_call(
             [sys.executable, "-m", "boringcapture", "--test-pattern", "--record", mkv_path, "--duration", "1.2", "--codec-policy", "royalty-free"],

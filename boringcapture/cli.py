@@ -186,24 +186,35 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     if args.snapshot or (args.scan_qr and not args.headless):
+        import os
         from .headless import grab_frame_bgra
         from .media.snapshot import encode_bgra_to_png_native, scan_qr_from_bgra
 
-        raw, w, h = grab_frame_bgra(
-            device=args.device,
-            mode=args.mode or "1080p30",
-            test_pattern=bool(args.test_pattern),
-            profile=args.profile,
-        )
-        out_info = {"width": w, "height": h}
-        if args.snapshot:
-            png = encode_bgra_to_png_native(raw, w, h)
-            with open(args.snapshot, "wb") as f:
-                f.write(png)
-            out_info["snapshot"] = args.snapshot
-            out_info["bytes"] = len(png)
-        if args.scan_qr:
-            out_info["codes"] = [{"type": t, "symbol": s} for t, s in scan_qr_from_bgra(raw, w, h)]
+        try:
+            raw, w, h = grab_frame_bgra(
+                device=args.device,
+                mode=args.mode or "1080p30",
+                test_pattern=bool(args.test_pattern),
+                profile=args.profile,
+            )
+            out_info = {"width": w, "height": h}
+            if args.snapshot:
+                snap_dir = os.path.dirname(os.path.abspath(args.snapshot))
+                if snap_dir:
+                    os.makedirs(snap_dir, exist_ok=True)
+                png = encode_bgra_to_png_native(raw, w, h)
+                with open(args.snapshot, "wb") as f:
+                    f.write(png)
+                out_info["snapshot"] = args.snapshot
+                out_info["bytes"] = len(png)
+            if args.scan_qr:
+                out_info["codes"] = [{"type": t, "symbol": s} for t, s in scan_qr_from_bgra(raw, w, h)]
+        except Exception as exc:
+            if args.as_json:
+                print(json.dumps({"error": str(exc)}), file=sys.stderr, flush=True)
+            else:
+                print(f"[boringcapture] Error: {exc}", file=sys.stderr, flush=True)
+            return 1
         if args.as_json:
             print(json.dumps(out_info, indent=2), flush=True)
         else:
@@ -213,27 +224,38 @@ def main(argv: list[str] | None = None) -> int:
     if args.record:
         from .headless import record_headless
 
-        res = record_headless(
-            out_path=args.record,
-            duration_s=args.duration,
-            device=args.device,
-            mode=args.mode or "1080p30",
-            codec_policy=args.codec_policy or "auto",
-            test_pattern=bool(args.test_pattern),
-            include_audio=(args.audio is not False),
-        )
+        try:
+            res = record_headless(
+                out_path=args.record,
+                duration_s=args.duration,
+                device=args.device,
+                mode=args.mode or "1080p30",
+                codec_policy=args.codec_policy or "auto",
+                test_pattern=bool(args.test_pattern),
+                include_audio=(args.audio is not False),
+            )
+        except Exception as exc:
+            if args.as_json:
+                print(json.dumps({"error": str(exc)}), file=sys.stderr, flush=True)
+            else:
+                print(f"[boringcapture] Error: {exc}", file=sys.stderr, flush=True)
+            return 1
         print(json.dumps(res) if args.as_json else f"[boringcapture] Recorded {res}", flush=True)
         return 0
 
     if args.headless:
         from .headless import run_headless_hub
 
-        return run_headless_hub(
-            device=args.device,
-            mode=args.mode or "1080p30",
-            virtual_cam=(args.vcam is not False),
-            test_pattern=bool(args.test_pattern),
-        )
+        try:
+            return run_headless_hub(
+                device=args.device,
+                mode=args.mode or "1080p30",
+                virtual_cam=(args.vcam is not False),
+                test_pattern=bool(args.test_pattern),
+            )
+        except Exception as exc:
+            print(f"[boringcapture] Error: {exc}", file=sys.stderr, flush=True)
+            return 1
 
     if args.stop:
         n = stop_existing_instances()

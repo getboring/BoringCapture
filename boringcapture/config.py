@@ -222,6 +222,9 @@ def log_event(message: str, also_print: bool = True) -> None:
             with open(lp, "rb") as rf:
                 rf.seek(-MAX_LOG_BYTES // 2, os.SEEK_END)
                 tail = rf.read()
+            nl = tail.find(b"\n")
+            if nl != -1:
+                tail = tail[nl + 1:]
             with open(lp, "wb") as wf:
                 wf.write(tail)
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
