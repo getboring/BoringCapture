@@ -122,6 +122,26 @@ Press **`?`** (or **`F1`**) anytime inside the app to view the built-in shortcut
 | `?` / `F1` | Open in-app **Shortcuts & About** dialog |
 | `Q` | Quit cleanly (finalizes any active recording) |
 
+## Headless CLI Automation & MIT Python SDK
+
+Because BoringCapture's hardware (`hal/`) and media (`media/`) layers have zero GTK/display dependencies, companies, QA racks, and scripts can run it over SSH, in systemd services, or embedded directly in Python with `DISPLAY=` and `WAYLAND_DISPLAY=` empty:
+
+```bash
+boringcapture --headless --virtual-cam                           # 24/7 display-free PipeWire Virtual Camera Hub
+boringcapture --snapshot frame.png --scan-qr --json              # Capture calibrated PNG + decode QR codes headlessly
+boringcapture --record clip.mkv --duration 10 --codec-policy royalty-free
+boringcapture --doctor --json                                    # Machine-readable fleet health JSON
+```
+
+```python
+import boringcapture
+
+with boringcapture.CaptureSession(mode="1080p30", codec_policy="royalty-free") as cam:
+    png_bytes, w, h = cam.snapshot_png("frame.png")
+    codes = cam.scan_qr()
+    cam.record("clip.mkv", duration_s=5.0)
+```
+
 ## CLI & Diagnostics
 
 ```bash

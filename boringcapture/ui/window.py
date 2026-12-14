@@ -81,6 +81,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.cards = []
         self.active_card = None
         self.active_usb_key = None
+        self._active_card_fp = None
         self.discovered_modes = []
         self.hid_info = {}
         self.decoder_label = "VA-API"
@@ -801,6 +802,11 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
 
         card = self.active_card
         self.active_usb_key = (card["busnum"], card["devnum"], card["dev"])
+        card_fp = config.get_card_fingerprint(card)
+        if card_fp and card_fp != self._active_card_fp:
+            self._active_card_fp = card_fp
+            if not self.cli_args.mode and not self.cli_args.profile:
+                config.apply_device_profile(self.cfg, card)
         self.discovered_modes = enumerate_v4l2_modes(card["dev"])
         self._refresh_card_and_mode_dropdowns()
         self.hid_info = probe_ms2109_hidraw() if card.get("is_macro") else {}
@@ -824,21 +830,6 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             return False
 
         w, h, fps, fmt, mode_lbl = self._active_mode_tuple()
-        # Universal 1 Hz pixel-variance No-Signal check for non-MacroSilicon cards & raw modes
-        if self.vpipe is not None and not getattr(self.cli_args, "test_pattern", False):
-            is_macro = bool(self.active_card and self.active_card.get("is_macro"))
-            if not is_macro or fmt != "MJPG":
-                frame = self._grab_live_bgra()
-                if frame is not None:
-                    is_flat, _var, mean_bgr = is_flat_bgra_frame(frame[0])
-                    if is_flat and (self._last_flat_bgr is None or self._last_flat_bgr == mean_bgr):
-                        self.flat_frame_streak += 1
-                        self._last_flat_bgr = mean_bgr
-                    else:
-                        self.flat_frame_streak = 0
-                        self._last_flat_bgr = None
-                    if self.flat_frame_streak >= 5:
-                        no_sig = True
         use_va = (
             (fmt == "MJPG")
             and (w % 64 == 0)
@@ -939,12 +930,21 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             f"appsink name=vcam_appsink emit-signals=true sync=false async=false max-buffers=1 drop=true"
         )
 
+        # On raw capture modes (YUYV/NV12/UYVY/etc.), provide a lightweight JPEG replay ring tap
+        raw_rep_branch = ""
+        if (not is_mjpeg) and fmt != "TEST" and bool(self.cfg.get("replay_enabled", True)) and Gst.ElementFactory.find("jpegenc"):
+            raw_rep_branch = (
+                " vt. ! queue leaky=downstream max-size-buffers=2 ! "
+                "videoconvert ! jpegenc quality=80 ! identity name=raw_jrep ! fakesink sync=false async=false"
+            )
+
         desc = (
             f"{src_chain} ! {conv_base}{pre_tee_xform} ! tee name=vt "
             f"vt. ! queue leaky=downstream max-size-buffers=2 ! "
             f"gtk4paintablesink name=vsink sync=false enable-last-sample=true "
             f"{rec_branch}"
             f"{vcam_branch}"
+            f"{raw_rep_branch}"
         )
 
         try:
@@ -978,6 +978,9 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             rprobe = pipe.get_by_name("rawprobe")
             if rprobe is not None:
                 rprobe.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._on_raw_buffer)
+            rjrep = pipe.get_by_name("raw_jrep")
+            if rjrep is not None:
+                rjrep.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._on_raw_replay_jpeg)
 
         bus = pipe.get_bus()
         bus.add_signal_watch()
@@ -1033,6 +1036,26 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self.frame_count += 1
             self.is_no_signal = False
             self.eco_active = False
+        return Gst.PadProbeReturn.OK
+
+    def _on_raw_replay_jpeg(self, _pad, info):
+        buf = info.get_buffer()
+        if buf is None or not bool(self.cfg.get("replay_enabled", True)):
+            return Gst.PadProbeReturn.OK
+        now = time.monotonic()
+        ok, mapinfo = buf.map(Gst.MapFlags.READ)
+        if ok:
+            try:
+                data = bytes(mapinfo.data)
+            finally:
+                buf.unmap(mapinfo)
+            with self.frame_lock:
+                self.replay_buf.append((now, data))
+                self.replay_bytes += len(data)
+                cutoff = now - REPLAY_MAX_SECONDS
+                while self.replay_buf and (self.replay_buf[0][0] < cutoff or self.replay_bytes > REPLAY_MAX_BYTES):
+                    _, old = self.replay_buf.popleft()
+                    self.replay_bytes -= len(old)
         return Gst.PadProbeReturn.OK
 
     def _on_jpeg_buffer(self, _pad, info):
@@ -1211,9 +1234,27 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         vmic_tag = " + Virtual Mic" if want_vmic else ""
         self.lbl_audio_node.set_label(f"Source: {short}{vmic_tag}")
 
-    def _on_audio_buffer(self, _pad, _info):
-        self.last_audio_ts = time.monotonic()
+    def _on_audio_buffer(self, _pad, info):
+        now = time.monotonic()
+        self.last_audio_ts = now
         self.audio_alive = True
+        if bool(self.cfg.get("replay_enabled", True)):
+            buf = info.get_buffer()
+            if buf is not None:
+                ok, mi = buf.map(Gst.MapFlags.READ)
+                if ok:
+                    try:
+                        data = bytes(mi.data)
+                    finally:
+                        buf.unmap(mi)
+                    with self.frame_lock:
+                        self.replay_audio_buf.append((now, data))
+                        self.replay_audio_bytes += len(data)
+                        cutoff = now - REPLAY_MAX_SECONDS
+                        max_aud = 12 * 1024 * 1024  # 12 MiB ceiling
+                        while self.replay_audio_buf and (self.replay_audio_buf[0][0] < cutoff or self.replay_audio_bytes > max_aud):
+                            _, old = self.replay_audio_buf.popleft()
+                            self.replay_audio_bytes -= len(old)
         return Gst.PadProbeReturn.OK
 
     def _start_vcam_pipe(self, w: int, h: int, fps: int):
@@ -1321,13 +1362,17 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
     def _format_vol_label(self, pct: int) -> str:
         return f"Volume: {pct}% (Boost — watch clipping)" if pct > 150 else f"Volume: {pct}%"
 
+    def _persist_settings(self):
+        config.save_device_profile(self.cfg, self.active_card)
+        config.save_settings(self.cfg)
+
     def _schedule_save_settings(self):
         if self._save_timer_id is not None:
             GLib.source_remove(self._save_timer_id)
 
         def _flush():
             self._save_timer_id = None
-            config.save_settings(self.cfg)
+            self._persist_settings()
             return False
 
         self._save_timer_id = GLib.timeout_add(400, _flush)
@@ -1676,27 +1721,37 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self.show_toast("Already saving replay clip…")
             return
         w, h, fps, fmt, _lbl = self._active_mode_tuple()
-        if fmt != "MJPG":
-            self.show_toast("30s Instant Replay requires an MJPEG capture mode (use Rec for raw YUYV)")
-            return
+        out_w, out_h = self._output_dimensions(w, h) if fmt != "MJPG" else (w, h)
         with self.frame_lock:
             frames = list(self.replay_buf)
+            aframes = list(self.replay_audio_buf)
         if len(frames) < 5:
-            self.show_toast("Replay buffer empty (needs live MJPEG video)")
+            self.show_toast("Replay buffer empty (needs live video)")
             return
         self.replay_saving = True
-        dur_s = max(0.5, frames[-1][0] - frames[0][0])
+        t0 = frames[0][0]
+        t_end = frames[-1][0]
+        dur_s = max(0.5, t_end - t0)
+        clip_audio = [(ts, b) for ts, b in aframes if t0 - 0.1 <= ts <= t_end + 0.1]
         self.show_toast(f"Saving {dur_s:.0f}s instant replay ({len(frames)} frames)…", timeout=3)
 
         def _encode_replay():
             rec_dir = config.get_record_dir()
             os.makedirs(rec_dir, exist_ok=True)
             ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            prefer_hw = (not self.force_cpu) and (w % 64 == 0)
+            prefer_hw = (not self.force_cpu) and (out_w % 64 == 0)
             policy = self.cfg.get("codec_policy", "auto")
             candidates = iter_video_encoder_candidates(
                 prefer_hw=prefer_hw, source_is_mjpeg=True, codec_policy=policy
             )
+            aud_spec = select_audio_encoder() if clip_audio else None
+            audio_part = ""
+            if aud_spec is not None and clip_audio:
+                audio_part = (
+                    f' appsrc name=pasrc is-live=false format=time '
+                    f'caps="audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2" ! '
+                    f'queue ! {aud_spec.gst_chain} ! queue ! mux.'
+                )
             rpipe = None
             out_path = None
             chosen_spec = None
@@ -1705,8 +1760,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                     cand_path = os.path.join(rec_dir, f"replay_{ts}.{spec.container_ext}")
                     desc = (
                         f'appsrc name=psrc is-live=false format=time '
-                        f'caps="image/jpeg,width={w},height={h},framerate={fps}/1" ! '
-                        f'jpegparse ! {spec.gst_chain} ! {spec.mux_chain} ! filesink location="{cand_path}"'
+                        f'caps="image/jpeg,width={out_w},height={out_h},framerate={fps}/1" ! '
+                        f'jpegparse ! {spec.gst_chain} ! queue ! mux. '
+                        f'{spec.mux_chain} ! filesink location="{cand_path}"'
+                        f'{audio_part}'
                     )
                     try:
                         cand_pipe = Gst.parse_launch(desc)
@@ -1726,8 +1783,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                     return
 
                 psrc = rpipe.get_by_name("psrc")
+                pasrc = rpipe.get_by_name("pasrc") if audio_part else None
                 bus = rpipe.get_bus()
-                t0 = frames[0][0]
                 frame_dur = int(Gst.SECOND // max(1, fps))
                 for fts, fbytes in frames:
                     pts = int(max(0.0, fts - t0) * Gst.SECOND)
@@ -1738,11 +1795,25 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                     gb.duration = frame_dur
                     psrc.emit("push-buffer", gb)
                 psrc.emit("end-of-stream")
+                if pasrc is not None:
+                    pushed_a = 0
+                    for ats, abytes in clip_audio:
+                        apts = int(max(0.0, ats - t0) * Gst.SECOND)
+                        ab = Gst.Buffer.new_allocate(None, len(abytes), None)
+                        ab.fill(0, abytes)
+                        ab.pts = apts
+                        ab.dts = apts
+                        pasrc.emit("push-buffer", ab)
+                        pushed_a += 1
+                    if pushed_a == 0:
+                        pasrc.emit("push-buffer", make_silence_pcm_buffer(20, 0))
+                    pasrc.emit("end-of-stream")
                 bus.timed_pop_filtered(20 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
                 safe_teardown_gst(rpipe, has_watch=False)
                 rpipe = None
                 sz_mb = (os.path.getsize(out_path) / (1024 * 1024)) if os.path.exists(out_path) else 0.0
-                msg = f"Saved {dur_s:.0f}s replay ({chosen_spec.label}): {os.path.basename(out_path)} ({sz_mb:.1f} MB)"
+                aud_tag = " + Opus" if pasrc is not None else ""
+                msg = f"Saved {dur_s:.0f}s replay ({chosen_spec.label}{aud_tag}): {os.path.basename(out_path)} ({sz_mb:.1f} MB)"
                 GLib.idle_add(self.show_toast, msg, 5, "Open Folder", lambda: launch_uri_native(rec_dir))
             except Exception as e:
                 GLib.idle_add(self.show_toast, f"Replay save failed: {e}", 5)
@@ -2054,7 +2125,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             card = self.active_card or {}
             hid_tag = f"MS2109 {self.hid_info['chip_id']}" if self.hid_info.get("chip_id") else (card.get("label") or "none")
             spd = card.get("speed") or "?"
-            spd_txt = "virtual" if spd == "virtual" else f"USB {spd} Mbps"
+            spd_txt = "virtual" if spd == "virtual" else (f"USB {spd} Mbps [USB 2.0 BOTTLENECK]" if card.get("usb_bottleneck") else f"USB {spd} Mbps")
             lines = [
                 f"SRC  : {card.get('dev', '-')} ({hid_tag} · {spd_txt} · pwr={card.get('power_control') or '?'})",
                 f"VIDEO: {w}x{h} {fmt} · {self.measured_fps:.1f} fps · {self.decoder_label} · {'ECO (saved ' + str(eco_drops) + 'f)' if eco else 'LIVE'}",
@@ -2115,7 +2186,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                     pass
         self.watchdog_id = self.stats_id = self.adb_poll_id = None
         self._save_timer_id = self._procamp_timer_id = self._delay_timer_id = None
-        config.save_settings(self.cfg)
+        self._persist_settings()
         self._update_inhibit(False)
         self._teardown_pipelines()
 

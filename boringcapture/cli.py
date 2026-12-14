@@ -87,6 +87,8 @@ def collect_doctor_report() -> dict:
             "vid": c["vid"],
             "pid": c["pid"],
             "speed_mbps": c["speed"] or None,
+            "usb_bottleneck": bool(c.get("usb_bottleneck", False)),
+            "fingerprint": c.get("fingerprint"),
             "power_control": c["power_control"] or None,
             "runtime_status": c["runtime_status"] or None,
             "holder": holder,
@@ -126,8 +128,9 @@ def run_doctor(as_json: bool = False) -> int:
     print(f"Capture cards found: {len(cards)}")
     for c in cards:
         top_modes = ", ".join(f"{m['w']}x{m['h']}@{m['fps']}({m['fmt']})" for m in c["top_modes"])
+        bn_warn = " [USB 2.0 bottleneck: use USB 3.0 port]" if c.get("usb_bottleneck") else ""
         print(
-            f"  - {c['dev']}: {c['label']} | USB {c['speed_mbps'] or '?'} Mbps | "
+            f"  - {c['dev']}: {c['label']} | USB {c['speed_mbps'] or '?'} Mbps{bn_warn} | "
             f"power={c['power_control'] or '?'}/{c['runtime_status'] or '?'} | holder={c['holder']}"
         )
         print(f"    Top modes ({c['mode_count']} total): {top_modes}")

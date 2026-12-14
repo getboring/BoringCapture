@@ -114,6 +114,32 @@ def png_dimensions(path: str):
     return w, h
 
 
+def consume_pipewire_video_dims(node_name: str, timeout_s: float = 4.0):
+    """Pull one live video sample from PipeWire Hub and return (width, height)."""
+    code = f"""
+import gi, time
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+p = Gst.parse_launch('pipewiresrc target-object="{node_name}" do-timestamp=true stream-properties="props,node.dont-fallback=true" ! video/x-raw,format=YUY2 ! appsink name=s emit-signals=false sync=false max-buffers=4 drop=true')
+sink = p.get_by_name("s")
+p.set_state(Gst.State.PLAYING)
+w = h = 0
+deadline = time.monotonic() + {timeout_s}
+while time.monotonic() < deadline and w == 0:
+    samp = sink.emit("try-pull-sample", 400 * Gst.MSECOND)
+    if samp is not None:
+        st = samp.get_caps().get_structure(0)
+        _, w = st.get_int("width")
+        _, h = st.get_int("height")
+p.set_state(Gst.State.NULL)
+print(f"{{w}},{{h}}")
+"""
+    out = subprocess.check_output([sys.executable, "-c", code], text=True, timeout=timeout_s + 5).strip().splitlines()[-1]
+    ws, hs = out.split(",")
+    return int(ws), int(hs)
+
+
 def consume_pipewire_node(node_name: str, is_video: bool, timeout_s: float = 4.0):
     """Act as an independent external consumer app pulling live frames/audio from PipeWire Hub."""
     code = f"""
@@ -402,13 +428,14 @@ time.sleep(15)
                 assert v_after == 0, f"Virtual Cam lingered after Hub OFF: {v_after}"
                 print(f"[PASS] 7. Audio Sink Picker ({report['audio_sinks_tested']} sinks) + Anti-Hum pipeline + Hub teardown clean", flush=True)
 
-                # Test 720p60 + Deinterlace + Rotation 90°
+                # Test 720p60 + Deinterlace + Rotation 90° + Pre-Tee Virtual Cam Rotation!
                 win.cfg["deinterlace"] = True
                 win.cfg["rotation"] = 90
+                win.btn_vcam.set_active(True)
                 win.btn_720.set_active(True)
             except Exception as e:
                 errors.append(("step_720_deint_rot", repr(e)))
-            GLib.timeout_add(1600, step_check_720_and_switch_yuyv)
+            GLib.timeout_add(1800, step_check_720_and_switch_yuyv)
             return False
 
         def step_check_720_and_switch_yuyv():
@@ -417,11 +444,14 @@ time.sleep(15)
                 assert frame is not None
                 raw, w, h = frame
                 nb, tot, mx = count_nonblack_bgra(raw)
-                report["720p60_deint_rot90"] = {"size": f"{w}x{h}", "nonblack": f"{nb}/{tot}", "max": mx}
+                vw, vh = consume_pipewire_video_dims("boringcapture_cam", timeout_s=4.0)
+                report["720p60_deint_rot90"] = {"size": f"{w}x{h}", "vcam_size": f"{vw}x{vh}", "nonblack": f"{nb}/{tot}", "max": mx}
                 assert w == 720 and h == 1280 and nb > 0, f"Bad 720p60+deint+rot90: {report['720p60_deint_rot90']}"
-                print(f"[PASS] 8. 720p60 + Deinterlace + Rotate 90° non-black pixels ({w}x{h}, {nb}/{tot})", flush=True)
+                assert vw == 720 and vh == 1280, f"Pre-tee rotation failed on Virtual Cam: expected 720x1280, got {vw}x{vh}"
+                print(f"[PASS] 8. 720p60 + Deinterlace + Rotate 90° preview & Virtual Cam rotated ({w}x{h}, vcam={vw}x{vh}, {nb}/{tot})", flush=True)
 
                 # Switch to uncompressed YUYV 720x480@30 and test Screenshot + QR Scan on raw YUYV!
+                win.btn_vcam.set_active(False)
                 win.cfg["deinterlace"] = False
                 win.cfg["rotation"] = 0
                 win.cfg["custom_mode"] = {"w": 720, "h": 480, "fps": 30, "fmt": "YUYV"}

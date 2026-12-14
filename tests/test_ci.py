@@ -283,7 +283,32 @@ def test_phase2_headless_cli_and_sdk():
         with boringcapture.CaptureSession(test_pattern=True, codec_policy="royalty-free") as sess:
             raw_png, w, h = sess.snapshot_png()
             assert raw_png[:8] == b"\x89PNG\r\n\x1a\n" and w == 1920 and h == 1080
-    print("[PASS] Display-free headless CLI (--snapshot / --record royalty-free) & CaptureSession SDK")
+
+        # Verify 0-audio matroskamux EOS finalization using make_silence_pcm_buffer()
+        from boringcapture.media.pipelines import make_silence_pcm_buffer
+        _, gst = gi_env.ensure_gst()
+        zero_mkv = os.path.join(td, "zero_audio.mkv")
+        rp = gst.parse_launch(
+            f'appsrc name=vsrc is-live=true format=time caps="video/x-raw,format=I420,width=320,height=240,framerate=30/1" ! '
+            f'queue ! vp8enc deadline=1 target-bitrate=1000000 ! queue ! mux. '
+            f'appsrc name=asrc is-live=true format=time caps="audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2" ! '
+            f'queue ! audioconvert ! opusenc bitrate=128000 ! queue ! mux. '
+            f'matroskamux name=mux ! filesink location="{zero_mkv}"'
+        )
+        vs, aus, bus = rp.get_by_name("vsrc"), rp.get_by_name("asrc"), rp.get_bus()
+        rp.set_state(gst.State.PLAYING)
+        for i in range(6):
+            b = gst.Buffer.new_allocate(None, 320 * 240 * 3 // 2, None)
+            b.pts = b.dts = i * (gst.SECOND // 30)
+            b.duration = gst.SECOND // 30
+            vs.emit("push-buffer", b)
+        aus.emit("push-buffer", make_silence_pcm_buffer(20, 0))
+        vs.emit("end-of-stream")
+        aus.emit("end-of-stream")
+        msg = bus.timed_pop_filtered(4 * gst.SECOND, gst.MessageType.EOS | gst.MessageType.ERROR)
+        rp.set_state(gst.State.NULL)
+        assert msg and msg.type == gst.MessageType.EOS and os.path.getsize(zero_mkv) > 500
+    print("[PASS] Display-free headless CLI (--snapshot / --record royalty-free), CaptureSession SDK & 0-audio MKV EOS")
 
 
 if __name__ == "__main__":
