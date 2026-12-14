@@ -326,7 +326,8 @@ def test_phase3_usb_reset_and_packaging_files():
     deb_sh = os.path.join(ROOT, "packaging", "deb", "build_deb.sh")
     assert os.path.isfile(meta) and "io.github.getboring.BoringCapture" in open(meta, encoding="utf-8").read()
     assert os.path.isfile(svc) and "--headless --virtual-cam" in open(svc, encoding="utf-8").read()
-    assert os.path.isfile(deb_sh) and 'chmod 0755 "$STAGE"' in open(deb_sh, encoding="utf-8").read()
+    deb_txt = open(deb_sh, encoding="utf-8").read()
+    assert 'chmod 0755 "$STAGE"' in deb_txt and "umask 0022" in deb_txt
     print("[PASS] Phase 3 USBDEVFS_RESET safety guards & packaging metadata")
 
 

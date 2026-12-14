@@ -67,6 +67,34 @@ def _build_source_bgra_chain(dev: str, w: int, h: int, fps: int, fmt: str) -> st
     )
 
 
+def _check_not_busy(dev: str) -> None:
+    if dev == "test-pattern":
+        return
+    holder = find_device_holder(dev)
+    if holder:
+        raise RuntimeError(f"Capture device {dev} is busy (held by {holder})")
+
+
+def _is_audio_source_live(src_node: str, probe_s: float = 0.5) -> bool:
+    """Quick non-blocking check that a PulseAudio/PipeWire capture source is actually delivering packets."""
+    _, gst = gi_env.ensure_gst()
+    pipe = None
+    try:
+        pipe = gst.parse_launch(
+            f'pulsesrc device="{src_node}" ! audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! '
+            f'appsink name=s sync=false emit-signals=false max-buffers=2 drop=true'
+        )
+        sink = pipe.get_by_name("s")
+        if pipe.set_state(gst.State.PLAYING) == gst.StateChangeReturn.FAILURE:
+            return False
+        samp = sink.emit("try-pull-sample", int(probe_s * gst.SECOND))
+        return samp is not None
+    except Exception:
+        return False
+    finally:
+        safe_teardown_gst(pipe, has_watch=False)
+
+
 def grab_frame_bgra(
     device: str | None = None,
     mode: str = "1080p30",
@@ -77,6 +105,7 @@ def grab_frame_bgra(
     """Grab a single live BGRA frame headlessly without any GUI or display server."""
     _, gst = gi_env.ensure_gst()
     dev, w, h, fps, fmt = _resolve_source(device, mode, test_pattern)
+    _check_not_busy(dev)
     if profile and not test_pattern and profile in PROFILES:
         try:
             set_procamp(dev, PROFILES[profile])
@@ -87,14 +116,21 @@ def grab_frame_bgra(
         f"{src_chain} ! appsink name=sink sync=false emit-signals=false max-buffers=2 drop=true"
     )
     try:
+        bus = pipe.get_bus()
         sink = pipe.get_by_name("sink")
         ret = pipe.set_state(gst.State.PLAYING)
         if ret == gst.StateChangeReturn.FAILURE:
             raise RuntimeError(f"Failed to start headless capture on {dev}")
         samp = sink.emit("try-pull-sample", int(timeout_s * gst.SECOND))
+        if samp is None:
+            err_msg = bus.pop_filtered(gst.MessageType.ERROR)
+            if err_msg is not None:
+                err, _dbg = err_msg.parse_error()
+                raise RuntimeError(f"Capture error on {dev}: {err.message}")
+            raise TimeoutError(f"Timed out waiting for frame from {dev}")
         frame = extract_sample_bgra(samp)
         if frame is None:
-            raise TimeoutError(f"Timed out waiting for frame from {dev}")
+            raise RuntimeError(f"Failed to decode BGRA sample from {dev}")
         return frame
     finally:
         safe_teardown_gst(pipe, has_watch=False)
@@ -135,6 +171,7 @@ def record_headless(
     """Record live video (+ optional Opus audio) headlessly and finalize cleanly on timer or SIGTERM."""
     _, gst = gi_env.ensure_gst()
     dev, w, h, fps, fmt = _resolve_source(device, mode, test_pattern)
+    _check_not_busy(dev)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     ext_hint = os.path.splitext(out_path)[1].lstrip(".").lower() or None
     candidates = iter_video_encoder_candidates(
@@ -159,12 +196,14 @@ def record_headless(
         else:
             cards = [c for c in discover_capture_cards() if c["dev"] == dev]
             src_node = find_audio_source(cards[0]) if cards else None
-            if src_node:
+            if src_node and _is_audio_source_live(src_node):
                 audio_part = (
                     f' pulsesrc device="{src_node}" do-timestamp=true ! '
                     f'audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! '
                     f'queue ! {aud_spec.gst_chain} ! queue ! mux.'
                 )
+            elif src_node:
+                config.log_event(f"Headless record: audio source {src_node} is silent/stalled — recording video-only")
 
     pipe = None
     chosen = None
@@ -202,13 +241,23 @@ def record_headless(
     except ValueError:
         pass  # non-main thread
 
+    bus_err = [None]
     try:
+        bus = pipe.get_bus()
         deadline = time.monotonic() + max(0.5, float(duration_s))
         while time.monotonic() < deadline and not stop_flag[0]:
+            m = bus.pop_filtered(gst.MessageType.ERROR)
+            if m is not None:
+                err, _dbg = m.parse_error()
+                bus_err[0] = err.message
+                break
             time.sleep(0.05)
-        pipe.send_event(gst.Event.new_eos())
-        bus = pipe.get_bus()
-        bus.timed_pop_filtered(5 * gst.SECOND, gst.MessageType.EOS | gst.MessageType.ERROR)
+        if bus_err[0] is None:
+            pipe.send_event(gst.Event.new_eos())
+            eos_msg = bus.timed_pop_filtered(5 * gst.SECOND, gst.MessageType.EOS | gst.MessageType.ERROR)
+            if eos_msg is not None and eos_msg.type == gst.MessageType.ERROR:
+                err, _dbg = eos_msg.parse_error()
+                bus_err[0] = err.message
     finally:
         safe_teardown_gst(pipe, has_watch=False)
         try:
@@ -217,9 +266,16 @@ def record_headless(
         except ValueError:
             pass
 
+    if bus_err[0] is not None:
+        raise RuntimeError(f"Headless recording failed on {dev}: {bus_err[0]}")
+
+    out_size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+    if out_size == 0:
+        raise RuntimeError(f"Headless recording produced an empty file on {dev}")
+
     return {
         "path": os.path.abspath(out_path),
-        "bytes": os.path.getsize(out_path) if os.path.exists(out_path) else 0,
+        "bytes": out_size,
         "encoder": chosen.name,
         "container": chosen.container_ext,
     }
@@ -238,6 +294,7 @@ def run_headless_hub(
         return 1
 
     dev, w, h, fps, fmt = _resolve_source(device, mode, test_pattern)
+    _check_not_busy(dev)
     src_chain = _build_source_bgra_chain(dev, w, h, fps, fmt)
     vloop = find_v4l2loopback_device()
     vloop_branch = ""
@@ -254,6 +311,17 @@ def run_headless_hub(
     )
     pipe = gst.parse_launch(desc)
     loop = glib.MainLoop()
+    rc = [0]
+
+    def _on_err(_bus, msg):
+        err, _dbg = msg.parse_error()
+        config.log_event(f"Headless Hub stream error: {err.message}")
+        rc[0] = 1
+        loop.quit()
+
+    bus = pipe.get_bus()
+    bus.add_signal_watch()
+    bus.connect("message::error", _on_err)
 
     def _quit(*_a):
         glib.idle_add(loop.quit)
@@ -261,14 +329,14 @@ def run_headless_hub(
     signal.signal(signal.SIGTERM, _quit)
     signal.signal(signal.SIGINT, _quit)
     if pipe.set_state(gst.State.PLAYING) == gst.StateChangeReturn.FAILURE:
-        safe_teardown_gst(pipe, has_watch=False)
+        safe_teardown_gst(pipe)
         return 1
     config.log_event(f"Headless Hub active ({dev} {w}x{h}@{fps} -> BoringCapture Camera)")
     try:
         loop.run()
     finally:
-        safe_teardown_gst(pipe, has_watch=False)
-    return 0
+        safe_teardown_gst(pipe)
+    return rc[0]
 
 
 class CaptureSession:

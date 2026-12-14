@@ -1424,7 +1424,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self.show_toast(f"Saved recording before switching to {mode}")
         self.cfg["mode"] = mode
         self.cfg["custom_mode"] = None
-        config.save_settings(self.cfg)
+        self._persist_settings()
         self._start_or_reconnect()
 
     def _on_card_selected(self, dd, _pspec):
@@ -1436,7 +1436,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             if self.active_card and chosen == self.active_card["dev"]:
                 return
             self.cfg["preferred_device"] = chosen
-            config.save_settings(self.cfg)
+            self._persist_settings()
             self._start_or_reconnect()
 
     def _on_v4l2_mode_selected(self, dd, _pspec):
@@ -1451,7 +1451,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             if self.recording:
                 self._stop_recording(silent=False, wait=True)
             self.cfg["custom_mode"] = dict(m)
-            config.save_settings(self.cfg)
+            self._persist_settings()
             self._start_or_reconnect()
 
     def _on_vcam_toggled(self, btn):
@@ -1461,7 +1461,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self.show_toast("PipeWire Virtual Cam requires gstreamer1.0-pipewire", timeout=5)
             return
         self.cfg["vcam_enabled"] = enabled
-        config.save_settings(self.cfg)
+        self._persist_settings()
         if enabled:
             btn.add_css_class("vcam-active")
             self.vcam_label.set_label("Live Cam")
@@ -1514,7 +1514,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         if new_sink == (self.cfg.get("audio_output_sink") or ""):
             return
         self.cfg["audio_output_sink"] = new_sink
-        config.save_settings(self.cfg)
+        self._persist_settings()
         if self.apipe is not None and self.audio_source_name:
             self._launch_audio_pipeline(self.audio_source_name)
             label = "System Default" if idx == 0 else self.audio_sinks_cache[idx - 1][1]
@@ -1522,7 +1522,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
 
     def _on_hum_toggled(self, sw, _pspec):
         self.cfg["anti_hum"] = sw.get_active()
-        config.save_settings(self.cfg)
+        self._persist_settings()
         if self.apipe is not None and self.audio_source_name:
             self._launch_audio_pipeline(self.audio_source_name)
         self.show_toast(f"60/120 Hz Anti-Hum Filter {'ON' if self.cfg['anti_hum'] else 'OFF'}")
@@ -1555,38 +1555,44 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         if not btn.get_active():
             return
         self.cfg["aspect_mode"] = mode
-        config.save_settings(self.cfg)
+        self._persist_settings()
         self._apply_aspect_mode()
 
     def _on_rotation_toggled(self, btn, deg: int):
         if not btn.get_active() or int(self.cfg.get("rotation", 0)) == deg:
             return
+        if self.recording:
+            self._stop_recording(silent=False, wait=True)
+            self.show_toast(f"Saved recording before rotating to {deg}°")
         self.cfg["rotation"] = deg
-        config.save_settings(self.cfg)
+        self._persist_settings()
         if self.vpipe is not None:
             self._start_or_reconnect()
 
     def _on_deinterlace_toggled(self, sw, _pspec):
+        if self.recording:
+            self._stop_recording(silent=False, wait=True)
+            self.show_toast("Saved recording before toggling Deinterlace")
         self.cfg["deinterlace"] = sw.get_active()
-        config.save_settings(self.cfg)
+        self._persist_settings()
         if self.vpipe is not None:
             self._start_or_reconnect()
 
     def _on_borderless_toggled(self, sw, _pspec):
         enabled = sw.get_active()
         self.cfg["borderless"] = enabled
-        config.save_settings(self.cfg)
+        self._persist_settings()
         self._apply_borderless(enabled)
 
     def _on_eco_toggled(self, sw, _pspec):
         self.cfg["eco_mode"] = sw.get_active()
-        config.save_settings(self.cfg)
+        self._persist_settings()
         self.show_toast(f"Idle Eco-Mode {'ON' if self.cfg['eco_mode'] else 'OFF'}")
 
     def _on_replay_toggled(self, sw, _pspec):
         enabled = sw.get_active()
         self.cfg["replay_enabled"] = enabled
-        config.save_settings(self.cfg)
+        self._persist_settings()
         if not enabled:
             with self.frame_lock:
                 self.replay_buf.clear()
@@ -1685,7 +1691,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         vals = dict(PROFILES[pname])
         self.cfg["profile"] = pname
         self.cfg["procamp"] = vals
-        config.save_settings(self.cfg)
+        self._persist_settings()
         self._updating_sliders = True
         try:
             for key, val in vals.items():
@@ -2323,6 +2329,7 @@ class BoringCaptureApp(Adw.Application):
         style_mgr.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         if self.win is None:
             self.win = BoringCaptureWindow(self, self.cli_args)
+        self.win.set_visible(True)
         self.win.present()
 
     def _on_shutdown(self, _app):

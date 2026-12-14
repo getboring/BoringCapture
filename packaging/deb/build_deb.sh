@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Build a turnkey Debian/Ubuntu .deb package + SHA256SUMS using standard dpkg-deb.
 set -euo pipefail
+umask 0022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERSION="$(python3 -c "import sys; sys.path.insert(0, '$ROOT'); import boringcapture; print(boringcapture.__version__)")"
