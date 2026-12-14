@@ -5,8 +5,8 @@
 <h1 align="center">BoringCapture</h1>
 
 <p align="center">
-  <strong>Standalone native Linux HDMI capture viewer &amp; zero-sudo PipeWire Virtual Camera / Mic Hub.</strong><br/>
-  Built with GTK4, Libadwaita, and hardware-accelerated GStreamer VA-API — zero OBS, zero <code>pip</code> packages, zero <code>sudo</code>.
+  <strong>Lightweight native Linux HDMI capture viewer, zero-sudo PipeWire Virtual Camera/Mic Hub, headless CLI &amp; MIT Python SDK.</strong><br/>
+  Built on GTK4, Libadwaita, GStreamer, and PipeWire — zero <code>pip</code> packages, zero required external CLIs, zero GPL plugins.
 </p>
 
 <p align="center">
@@ -23,40 +23,65 @@
 
 ---
 
-## Why BoringCapture?
+## What BoringCapture Is (and Isn't)
 
-Plug in any USB HDMI capture card (MacroSilicon MS2109 / MS2130, Elgato, Genki ShadowCast, UVC camera/console adapters) and view your source in a crisp, low-latency native window — **without locking out every other app on your PC**.
+**What it is:** A focused, standalone Linux tool for viewing, calibrating, recording, and sharing standard USB V4L2/UVC HDMI capture cards—plus a display-free CLI and embeddable Python SDK for automated Linux QA benches, kiosks, and scripts.
 
-With one click on **Share (`V`)**, BoringCapture publishes your color-calibrated HDMI video and stereo audio directly into PipeWire as **`BoringCapture Camera`** and **`BoringCapture Mic`** — no `sudo`, no `v4l2loopback` kernel module required — so Chrome, Google Meet, Zoom, Discord, OBS, or local AI tools can use the feed at the exact same time you watch it.
+With **Share (`V`)**, BoringCapture publishes your live HDMI video and stereo audio natively into PipeWire as **`BoringCapture Camera`** (`Video/Source`) and **`BoringCapture Mic`** (`Audio/Source`) with **zero `sudo`**. PipeWire-native apps (OBS PipeWire source, GStreamer, and PipeWire-enabled Chrome/Firefox) can consume the feed while you watch it. For legacy V4L2-only desktop apps (such as older Zoom, Slack, or Electron builds that only scan `/dev/video*`), BoringCapture automatically mirrors to `v4l2loopback` when loaded and includes an optional 1-click `pkexec modprobe v4l2loopback` helper in the UI.
+
+**What it isn't:**
+- **Not an OBS Studio replacement** — there is no multi-scene compositor, RTMP/Twitch live streaming, or multi-track editor.
+- **Linux only** — targets modern Linux desktops (Wayland & X11) and headless Linux servers using PipeWire + GStreamer.
+- **No HDCP bypass** — standard V4L2 capture cards only receive unencrypted HDMI signals (consoles with HDCP off, cameras, PCs, BIOS/UEFI screens, SBCs, and unencrypted media boxes).
 
 ## Key Features
 
-- **Zero-Sudo Live HDMI Hub (`V`):** Exposes `BoringCapture Camera` (`Video/Source`, role `Camera`) and `BoringCapture Mic` (`Audio/Source`) natively in PipeWire (+ automatic `v4l2loopback` mirroring if loaded). Muting local speakers (`M`) keeps the Virtual Mic live.
-- **Hardware VA-API Decode + Stride-Safe CPU Fallback:** AMD/Intel `vajpegdec ! vapostproc` hardware MJPEG decode with automatic CPU fallback for raw `YUYV`/`NV12` and non-64px-aligned resolutions (`720×480`, `1360×768`).
-- **24/7 Always-On Stability:**
-  - **Smart Idle Eco-Mode:** Drops ~98% of pre-decode frames on `No Signal` (MacroSilicon cards) and wakes back to full framerate on the very first live frame (`<33 ms`).
-  - **Automatic Screen-Sleep Inhibitor:** Prevents display dimming/locking while live video is playing, and releases automatically on `No Signal` or disconnect.
-  - **Zero-Leak Hotplug, Multi-Card Auto-Fallback & `EBUSY` Recovery:** Bounded `RecoveryBackoff` (`3s → 6s → 12s`), automatic fallback to a card's top advertised V4L2 mode, zero DRM FD leaks across reconnects, clean `SIGTERM` MP4 finalization, direct MS2109 `/dev/hidraw` chip probe, and `boringcapture --doctor`.
-- **30-Second Instant Replay (`C`) & Single-Decode Recording (`R`):** Rolling compressed MJPEG RAM ring buffer (`≤ 120 MB`) + 100% GPL-free / `libgstlibav`-free encoder ladder (**VA-API/NVENC H.264** → **Cisco OpenH264** → **VP8** → **Zero-CPU Lossless MJPEG**) + royalty-free **Opus** audio (`--codec-policy royalty-free` available for strictly patent-free `VP8`/`MJPEG` + `Opus` `.mkv`).
-- **Universal Source & Viewing Toolkit:**
-  - Pure-kernel `VIDIOC_ENUM_*` V4L2 discovery & multi-card switcher (no `v4l2-ctl` needed).
-  - Live hardware V4L2 ProcAmp sliders + `Neutral` / `Pro` / `Stock` presets.
-  - Native `Gst.DeviceMonitor` Audio Output Sink Picker, `300%` boost, `60/120 Hz` Anti-Hum notch filter, and A/V Sync delay.
-  - **Borderless PiP (`Alt+B`)**, Aspect (`Fit` / `Fill` / `4:3` / `16:9`), Rotation (`0°–270°`), Deinterlace (`480i`/`1080i`), **Telemetry HUD (`I`)**, and in-app **Shortcuts & About (`?`)**.
-  - **Native PNG Screenshots (`S`)** + clipboard copy and **1-Click On-Screen QR Code Scanner (`X`)** via GStreamer `zbar` — works in every capture mode (`MJPG`, `YUYV`, `NV12`).
-  - **Hardware-Free `--test-pattern` Mode:** Try the full UI, Virtual Camera, HUD, and shortcuts with built-in SMPTE color bars before plugging in hardware.
-  - Optional **ADB Remote Mode (`T`)** when an Android TV / Portal TV device is connected over USB.
+- **Zero-Sudo PipeWire Hub (`V`) & Legacy V4L2 Readiness:** Publishes `BoringCapture Camera` (`mode=provide`, isolated clock group) and `BoringCapture Mic` in PipeWire, with automatic `v4l2loopback` mirroring if loaded, an in-app Compatibility panel, and optional **Background Hub** mode (`--background-hub`). Muting local speakers (`M`) keeps Virtual Mic live.
+- **Hardware VA-API Decode + Stride-Safe CPU Fallback:** Uses AMD/Intel `vajpegdec ! vapostproc` hardware MJPEG decode on 64px-aligned resolutions with automatic CPU fallback for uncompressed formats and non-64px widths (`720×480`, `1360×768`).
+- **Pre-Tee Transforms & Unified Single-Clock Audio Recording (`R`):**
+  - Rotation (`0°`–`270°`) and Deinterlace (`480i`/`1080i`) run upstream of the video `tee`, so Preview, Screenshots, Virtual Camera, and Recordings all match.
+  - Recording taps the live DSP-filtered audio `tee` (single monotonic clock, includes `60/120 Hz` Anti-Hum filter) using a **100% GPL-free / `libgstlibav`-free codec ladder**:
+    1. Hardware H.264 (`vah264enc` / `nvh264enc` / `v4l2h264enc`, `LGPL`) → `.mp4`
+    2. Cisco OpenH264 (`openh264enc`, `BSD-2-Clause`) → `.mp4`
+    3. VP8 Realtime (`vp8enc`, `LGPL`/`BSD-3-Clause`) → `.mkv`
+    4. MJPEG (`jpegenc` for live raw frames, or zero-transcode `jpegparse` passthrough for MJPEG Instant Replay) → `.mkv`
+  - Audio encodes via universal royalty-free **Opus** (`opusenc`, `gstreamer1.0-plugins-base`, `BSD-3-Clause` `libopus`). Pass `--codec-policy royalty-free` to restrict recording strictly to `VP8`/`MJPEG` + `Opus` (`.mkv`).
+- **30-Second Instant Replay (`C`):** Rolling RAM ring buffer (`≤ 120 MB` video + `≤ 12 MB` PCM audio) working on both MJPEG and raw capture modes.
+- **24/7 Stability & Self-Healing Hardware Controls:**
+  - **Smart Idle Eco-Mode & Universal No-Signal Detection:** Drops `~97%` of pre-decode frames on MacroSilicon MS2109 `No Signal` frames, and runs a `1 Hz` pixel-variance flatness check for other cards/raw modes.
+  - **Automatic Screen-Sleep Inhibitor:** Inhibits display dimming/sleep while live video is playing and releases on `No Signal` or disconnect.
+  - **Software USB Reset (`--reset-usb`):** 1-click **Reset USB Capture Card** (`USBDEVFS_RESET`) to recover wedged USB audio endpoints without unplugging cables (zero-sudo with the included udev rule, or `pkexec` fallback).
+  - **Live Stereo dB Meter & Audio Controls:** Real-time `-60 dB → 0 dB` L/R level meter (`level`, `LGPL`), native `Gst.DeviceMonitor` Output Sink Picker, `300%` boost, `60/120 Hz` Anti-Hum notch filter, and A/V Sync delay.
+  - **Zero-Leak Hotplug & `EBUSY` Auto-Recovery:** Bounded `RecoveryBackoff` (`3s → 6s → 12s`), per-device (`VID:PID:serial`) saved profiles, USB 2.0 port bottleneck warnings for SuperSpeed cards, clean `SIGTERM` recording finalization, and `boringcapture --doctor [--json]`.
+- **Viewing & Productivity Toolkit:** Pure-kernel V4L2 discovery (9 FourCCs: `MJPG`, `YUYV`, `UYVY`, `NV12`, `YU12`, `YV12`, `RGB3`, `BGR3`, `XR24` + `STEPWISE`/`CONTINUOUS` intervals), live V4L2 ProcAmp color sliders, **Borderless PiP (`Alt+B`)** with idle cursor auto-hide, **Telemetry HUD (`I`)**, native PNG Screenshots + Clipboard (`S`), on-screen **QR/Barcode Scanner (`X`)** via GStreamer `zbar`, hardware-free `--test-pattern` mode, and optional **ADB Remote (`T`)**.
+
+## Tested Hardware & Compatibility
+
+- **Hardware-Verified (Live E2E Suite):** MacroSilicon **MS2109** (`534d:2109`, chip `0xA7`) on Ubuntu Linux (`7.0.0` kernel, Wayland + X11, PipeWire `1.6.2`, GTK `4.22`, AMD Radeon VA-API), including multi-day continuous uptime and USB hotplug recovery.
+- **Standard V4L2/UVC Support (Implemented via Kernel `ioctl`s):** Any standard Linux V4L2/UVC HDMI capture card exposing `MJPG`, `YUYV`, `UYVY`, `NV12`, `YU12`, `YV12`, `RGB3`, `BGR3`, or `XR24` (such as MacroSilicon MS2130, Elgato Cam Link, Magewell USB Capture, Genki ShadowCast, and generic UVC dongles). Community hardware reports via `boringcapture --doctor --json` are welcome!
 
 ## Standalone & OSPO-Ready MIT Architecture
 
-BoringCapture is a modular Python package (`boringcapture/`) that builds into a **single standalone executable** (`dist/boringcapture` via Python stdlib `zipapp`) relying only on standard permissive/LGPL Linux desktop system libraries (`GTK4`, `Libadwaita`, `GStreamer`, `PipeWire`):
+BoringCapture is a modular Python package (`boringcapture/`) that also builds into a **single standalone executable** (`dist/boringcapture` via Python stdlib `zipapp`), binding only to standard permissive/LGPL Linux system libraries:
 
-- **Zero `pip` packages** (`dependencies = []` in `pyproject.toml` — no Pillow, OpenCV, pyzbar, or pyserial)
+- **Zero `pip` packages** (`dependencies = []` in [pyproject.toml](pyproject.toml))
 - **Zero required external CLI tools** (no `ffmpeg`, `ffplay`, `v4l2-ctl`, `wl-copy`, `xdg-open`, `pw-dump`, `pactl`, or `gst-inspect-1.0`)
-- **Zero `GPL` plugins or `libgstlibav` linkage** — audited in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [SECURITY.md](SECURITY.md)
-- Works natively on both **Wayland** and **X11**
+- **Zero `GPL` GStreamer plugins and zero `libgstlibav` linkage** — enforced in `tests/test_ci.py` and documented in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [SECURITY.md](SECURITY.md)
 
 ## Quick Install
+
+### Option 1: Native `.deb` Package (Ubuntu / Debian & IT Fleets)
+
+Download `boringcapture_1.3.0_all.deb` from [GitHub Releases](https://github.com/getboring/BoringCapture/releases/latest) (or build locally), verify `SHA256SUMS`, and install:
+
+```bash
+bash packaging/deb/build_deb.sh
+sudo apt install ./dist/boringcapture_1.3.0_all.deb
+```
+
+The `.deb` installs `/usr/bin/boringcapture`, desktop & AppStream metadata, MS2109/MS2130 `udev` stability rules, and an optional `boringcapture-hub.service` systemd user unit (`systemctl --user enable --now boringcapture-hub.service`).
+
+### Option 2: User-Local Standalone Install (Any Linux Distro, Zero `sudo`)
 
 ```bash
 git clone https://github.com/getboring/BoringCapture.git
@@ -64,51 +89,31 @@ cd BoringCapture
 ./install.sh
 ```
 
-`install.sh` checks your system libraries, then copies a completely standalone executable to `~/.local/bin/boringcapture` along with the desktop launcher (`~/.local/share/applications/boringcapture.desktop`) and SVG icon.
-
-To uninstall cleanly:
-```bash
-./uninstall.sh
-```
-
-### Native `.deb` Package (Ubuntu / Debian & Enterprise Fleets)
-
-Build a turnkey `.deb` package bundling `/usr/bin/boringcapture`, AppStream metadata, MS2109/MS2130 `udev` stability rules, and an optional `boringcapture-hub.service` systemd user unit:
-
-```bash
-bash packaging/deb/build_deb.sh
-sudo apt install ./dist/boringcapture_1.3.0_all.deb
-```
+`install.sh` builds a standalone `zipapp` executable and installs it to `~/.local/bin/boringcapture` along with the desktop launcher and SVG icon. To uninstall cleanly: `./uninstall.sh`.
 
 ## System Requirements
 
-Most modern Linux desktops (Ubuntu GNOME, Fedora Workstation, Arch GNOME/KDE) already ship with GTK4, PipeWire, and GStreamer. If anything is missing:
+Most modern Linux desktops already ship GTK4, PipeWire, and GStreamer. If anything is missing:
 
 - **Ubuntu / Debian:**
   ```bash
-  sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gst-plugins-base-1.0 \
-    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 gstreamer1.0-pipewire
+  sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 gstreamer1.0-pipewire
   ```
 - **Fedora:**
   ```bash
-  sudo dnf install python3-gobject gtk4 libadwaita gstreamer1-plugins-good \
-    gstreamer1-plugins-bad-free gstreamer1-plugin-gtk4 pipewire-gstreamer
+  sudo dnf install python3-gobject gtk4 libadwaita gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-gtk4 pipewire-gstreamer
   ```
 - **Arch Linux:**
   ```bash
-  sudo pacman -S python-gobject gtk4 libadwaita gst-plugins-good gst-plugins-bad \
-    gst-plugin-gtk4 gst-plugin-pipewire gst-plugin-va
+  sudo pacman -S python-gobject gtk4 libadwaita gst-plugins-good gst-plugins-bad gst-plugin-gtk4 gst-plugin-pipewire gst-plugin-va
   ```
 
-### Optional: MS2109 USB Audio Stability Udev Rule
+### Optional: MS2109 / MS2130 USB Stability & Zero-Sudo USB Reset Udev Rule
 
-MacroSilicon MS2109 (`534d:2109`) capture sticks can stall their USB audio endpoint if Linux USB autosuspend kicks in. Install the included udev rule once to keep `power/control=on` across reboots and grant desktop-session `/dev/hidraw` access:
+MacroSilicon MS2109 (`534d:2109`) and MS2130 (`345f:2130`) sticks can stall their USB audio endpoint if Linux USB autosuspend kicks in. The `.deb` installs this rule automatically; for manual installs:
 
 ```bash
-sudo cp udev/70-ms2109.rules /etc/udev/rules.d/70-ms2109.rules && \
-  sudo udevadm control --reload-rules && \
-  sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=534d --attr-match=idProduct=2109 && \
-  sudo udevadm trigger --subsystem-match=hidraw
+sudo cp udev/70-ms2109.rules /etc/udev/rules.d/70-ms2109.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=534d && sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=345f && sudo udevadm trigger --subsystem-match=hidraw
 ```
 
 ## Keyboard Shortcuts
@@ -119,9 +124,9 @@ Press **`?`** (or **`F1`**) anytime inside the app to view the built-in shortcut
 | :--- | :--- |
 | `V` | Toggle **Live HDMI Hub** (PipeWire Virtual Camera + Virtual Mic) |
 | `C` | **Instant Replay** — save the last 30 seconds to MP4/MKV |
-| `R` | Start / stop GPL-free **H.264/VP8 + Opus recording** |
+| `R` | Start / stop GPL-free **H.264/VP8/MJPEG + Opus recording** |
 | `S` | **Screenshot** full-res PNG + copy to clipboard |
-| `X` | **Scan QR code** on the live HDMI screen (+ copy / open link) |
+| `X` | **Scan QR / barcode** on the live HDMI screen (+ copy / open link) |
 | `F` / `F11` | Toggle fullscreen (double-click video also works) |
 | `Alt+B` | Toggle **Borderless Picture-in-Picture** mode |
 | `I` | Toggle **Live Telemetry HUD** |
@@ -133,13 +138,14 @@ Press **`?`** (or **`F1`**) anytime inside the app to view the built-in shortcut
 
 ## Headless CLI Automation & MIT Python SDK
 
-Because BoringCapture's hardware (`hal/`) and media (`media/`) layers have zero GTK/display dependencies, companies, QA racks, and scripts can run it over SSH, in systemd services, or embedded directly in Python with `DISPLAY=` and `WAYLAND_DISPLAY=` empty:
+Because `boringcapture/hal/` and `boringcapture/media/` have zero GTK/display dependencies, BoringCapture runs over SSH, in systemd services, or embedded in Python scripts with `DISPLAY=` and `WAYLAND_DISPLAY=` empty:
 
 ```bash
 boringcapture --headless --virtual-cam                           # 24/7 display-free PipeWire Virtual Camera Hub
 boringcapture --snapshot frame.png --scan-qr --json              # Capture calibrated PNG + decode QR codes headlessly
 boringcapture --record clip.mkv --duration 10 --codec-policy royalty-free
-boringcapture --doctor --json                                    # Machine-readable fleet health JSON
+boringcapture --doctor --json                                    # Machine-readable hardware/PipeWire/GStreamer JSON
+boringcapture --reset-usb /dev/video0                            # Software USBDEVFS_RESET recovery
 ```
 
 ```python
@@ -151,33 +157,21 @@ with boringcapture.CaptureSession(mode="1080p30", codec_policy="royalty-free") a
     cam.record("clip.mkv", duration_s=5.0)
 ```
 
-## CLI & Diagnostics
-
-```bash
-boringcapture --doctor [--json]                # Full in-process hardware, USB, HID, ALSA, PipeWire & GStreamer report
-boringcapture --test-pattern --hud             # Try BoringCapture with built-in SMPTE color bars (no card required)
-boringcapture --mode 720p60 --virtual-cam      # Launch straight into 720p60 Live HDMI Hub
-boringcapture --codec-policy royalty-free      # Lock recordings to strictly royalty-free VP8/MJPEG + Opus (.mkv)
-boringcapture --no-config --output-dir /tmp/bc # Ephemeral session without reading/writing settings.json
-boringcapture --borderless --hud               # Launch as borderless PiP with Telemetry HUD
-boringcapture --calibrate-only --profile neutral
-boringcapture --stop                           # Gracefully stop any running instance
-```
-
 ## Running Tests
 
 ```bash
-python3 tests/test_ci.py             # Headless CI checks (AST independence, CLI, RecoveryBackoff)
-python3 tests/test_hardware_e2e.py   # Full 11-point live hardware E2E suite (requires connected capture card)
+python3 tests/test_ci.py             # 11-point headless CI suite (zero-GPL SPDX, CLI/SDK, zipapp, packaging)
+python3 tests/test_hardware_e2e.py   # 11-point live hardware E2E suite (requires connected capture card)
 ```
 
 ## Acknowledgments
 
-BoringCapture is licensed under the [MIT License](LICENSE). Design patterns and Linux hardware insights were adapted from these MIT-licensed open-source projects:
+BoringCapture is licensed under the [MIT License](LICENSE). Design patterns and Linux hardware insights were adapted from these MIT-licensed open-source projects (full notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
 
-- [D35P4C1T0/capture-view](https://github.com/D35P4C1T0/capture-view) (V4L2 mode discovery, virtual camera/mic workflow, `--doctor`, `--test-pattern`, borderless PiP & telemetry HUD)
-- [SaltedByte/TackleCast](https://github.com/SaltedByte/TackleCast) (bounded `RecoveryBackoff`, audio sink picker, USB telemetry)
+- [D35P4C1T0/capture-view](https://github.com/D35P4C1T0/capture-view) (V4L2 mode discovery, virtual camera/mic workflow, `--doctor`, `--test-pattern`, `--no-config`, borderless PiP & telemetry HUD)
+- [SaltedByte/TackleCast](https://github.com/SaltedByte/TackleCast) (bounded `RecoveryBackoff`, audio sink picker, idle cursor polish & USB telemetry)
 - [TyRaS-SW/MPV-SW-Capture](https://github.com/TyRaS-SW/MPV-SW-Capture) (instant clips, audio boost & clipping warning, aspect presets)
-- [Diclo-fenac/ps2-linux-capture](https://github.com/Diclo-fenac/ps2-linux-capture) (MS2109 Linux 60/120 Hz anti-hum DSP, 4:3 + deinterlace)
+- [Diclo-fenac/ps2-linux-capture](https://github.com/Diclo-fenac/ps2-linux-capture) (MS2109 Linux `60/120 Hz` anti-hum DSP, 4:3 + deinterlace)
 - [canwdev/web-mediadevices-player](https://github.com/canwdev/web-mediadevices-player) (live video-frame QR code scanning)
+- [yume-chan/ms2109-player](https://github.com/yume-chan/ms2109-player) (MS2109 USB descriptor & capture mode research)
 - [loicyhuel/ms210x-tools](https://github.com/loicyhuel/ms210x-tools) (MS2109 `/dev/hidraw` XDATA chip probe)

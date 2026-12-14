@@ -14,11 +14,11 @@
       viewer, recorder, and zero-sudo PipeWire Virtual Camera &amp; Virtual Mic hub for Linux.
     </p>
     <p>
-      Plug in any USB HDMI capture card (MacroSilicon MS2109/MS2130, Elgato, Magewell, Genki
-      ShadowCast, or UVC adapters) to view with hardware VA-API acceleration, share into Chrome,
-      Meet, Zoom, Discord, or OBS via PipeWire, capture 30-second instant replays, record with
-      GPL-free codecs (H.264/VP8/MJPEG + Opus), scan on-screen QR codes, or run headless in QA
-      racks and Python automation scripts.
+      Plug in any standard Linux V4L2/UVC USB HDMI capture card (hardware-verified on MacroSilicon
+      MS2109, with kernel V4L2 support for 9 capture formats) to view with hardware VA-API
+      acceleration, share into PipeWire-aware apps (or legacy V4L2 apps via optional v4l2loopback),
+      capture 30-second instant replays, record with GPL-free codecs (H.264/VP8/MJPEG + Opus),
+      scan on-screen QR codes, or run headless in QA racks and Python automation scripts.
     </p>
   </description>
   <launchable type="desktop-id">io.github.getboring.BoringCapture.desktop</launchable>
