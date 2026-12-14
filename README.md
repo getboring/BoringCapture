@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/getboring/BoringCapture/actions/workflows/ci.yml"><img src="https://github.com/getboring/BoringCapture/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/getboring/BoringCapture/releases/latest"><img src="https://img.shields.io/github/v/release/getboring/BoringCapture?color=22c55e" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%7C%20X11)-blue.svg" alt="Linux" />
+  <img src="https://img.shields.io/badge/python-3.10%2B%20(zero%20pip)-3b82f6.svg" alt="Python 3.10+ zero pip" />
+  <img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%7C%20X11%20%7C%20Headless)-blue.svg" alt="Linux" />
   <img src="https://img.shields.io/badge/stack-GTK4%20%7C%20Libadwaita%20%7C%20GStreamer%20%7C%20PipeWire-06b6d4.svg" alt="GTK4 GStreamer PipeWire" />
 </p>
 
@@ -50,7 +50,7 @@ With **Share (`V`)**, BoringCapture publishes your live HDMI video and stereo au
 - **24/7 Stability & Self-Healing Hardware Controls:**
   - **Smart Idle Eco-Mode & Universal No-Signal Detection:** Drops `~97%` of pre-decode frames on MacroSilicon MS2109 `No Signal` frames, and runs a `1 Hz` pixel-variance flatness check for other cards/raw modes.
   - **Automatic Screen-Sleep Inhibitor:** Inhibits display dimming/sleep while live video is playing and releases on `No Signal` or disconnect.
-  - **Software USB Reset (`--reset-usb`):** 1-click **Reset USB Capture Card** (`USBDEVFS_RESET`) to recover wedged USB audio endpoints without unplugging cables (zero-sudo with the included udev rule, or `pkexec` fallback).
+  - **Software USB Bus Reset (`--reset-usb`):** 1-click **Reset USB Capture Card** (`USBDEVFS_RESET`) performs a soft USB bus re-enumeration without unplugging cables (zero-sudo with the included udev rule, or `pkexec` fallback). *Note: if an MS2109 MCU cold-locks its internal audio endpoint at `hw_ptr=0`, a physical USB unplug/replug is still required to cycle `5V VBUS` power.*
   - **Live Stereo dB Meter & Audio Controls:** Real-time `-60 dB → 0 dB` L/R level meter (`level`, `LGPL`), native `Gst.DeviceMonitor` Output Sink Picker, `300%` boost, `60/120 Hz` Anti-Hum notch filter, and A/V Sync delay.
   - **Zero-Leak Hotplug & `EBUSY` Auto-Recovery:** Bounded `RecoveryBackoff` (`3s → 6s → 12s`), per-device (`VID:PID:serial`) saved profiles, USB 2.0 port bottleneck warnings for SuperSpeed cards, clean `SIGTERM` recording finalization, and `boringcapture --doctor [--json]`.
 - **Viewing & Productivity Toolkit:** Pure-kernel V4L2 discovery (9 FourCCs: `MJPG`, `YUYV`, `UYVY`, `NV12`, `YU12`, `YV12`, `RGB3`, `BGR3`, `XR24` + `STEPWISE`/`CONTINUOUS` intervals), live V4L2 ProcAmp color sliders, **Borderless PiP (`Alt+B`)** with idle cursor auto-hide, **Telemetry HUD (`I`)**, native PNG Screenshots + Clipboard (`S`), on-screen **QR/Barcode Scanner (`X`)** via GStreamer `zbar`, hardware-free `--test-pattern` mode, and optional **ADB Remote (`T`)**.

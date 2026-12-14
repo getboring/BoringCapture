@@ -95,7 +95,7 @@ def build_audio_popover(win):
     box.append(win.level_bar_r)
 
     win.btn_reset_usb = gtk.Button(label="Reset USB Capture Card")
-    win.btn_reset_usb.set_tooltip_text("Software USBDEVFS_RESET (recovers stalled USB audio without unplugging)")
+    win.btn_reset_usb.set_tooltip_text("Software USB bus reset (USBDEVFS_RESET); if audio remains stalled, unplug & replug USB to cycle 5V power")
     win.btn_reset_usb.connect("clicked", win._on_reset_usb_clicked)
     box.append(win.btn_reset_usb)
 

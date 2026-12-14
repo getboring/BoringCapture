@@ -52,6 +52,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
     def __init__(self, app, cli_args):
         super().__init__(application=app, title="BoringCapture")
         self.cli_args = cli_args
+        if getattr(cli_args, "no_config", False):
+            config.set_ephemeral_mode(True)
         self.cfg = config.load_settings()
 
         if cli_args.mode:
@@ -2216,7 +2218,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                 alive = self.audio_alive and (now - self.last_audio_ts) < 2.5
                 vmic_tag = " + Virtual Mic" if self.cfg.get("vcam_enabled") else ""
                 if not alive and self.audio_source_name:
-                    self.lbl_audio_node.set_label("Audio stalled — click 'Reset USB Capture Card' below")
+                    self.lbl_audio_node.set_label("Audio stalled — try 'Reset USB' below (or unplug/replug USB for 5V power cycle)")
                     self.btn_reset_usb.add_css_class("suggested-action")
                     audio_state_txt = "stalled"
                 elif alive and self.audio_source_name:

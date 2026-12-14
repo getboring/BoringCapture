@@ -13,6 +13,7 @@ OUT_DEB="$DIST_DIR/$PKG_NAME"
 python3 "$ROOT/scripts/build_single_file.py"
 
 STAGE="$(mktemp -d -t boringcapture_deb_XXXXXX)"
+chmod 0755 "$STAGE"
 trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p \

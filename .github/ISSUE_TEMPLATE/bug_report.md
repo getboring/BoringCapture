@@ -14,7 +14,7 @@ A clear and concise description of what happened.
 - **Distro & Desktop:** (e.g., Ubuntu 24.04 GNOME Wayland, Fedora 42 KDE, Mint X11)
 
 ### `boringcapture --doctor` output
-Please run `boringcapture --doctor` in a terminal and paste the output below:
+Please run `boringcapture --doctor` (or `boringcapture --doctor --json`) in a terminal and paste the output below:
 
 ```text
 (paste output here)

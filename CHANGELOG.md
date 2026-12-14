@@ -4,7 +4,7 @@ All notable changes to **BoringCapture** are documented here.
 
 ## [1.3.0] - 2026-12-13
 ### Added
-- **Self-Healing Software USB Reset (`boringcapture/hal/usb_reset.py`, `--reset-usb`):** 1-click **Reset USB Capture Card** (`USBDEVFS_RESET` `0x5514`) recovers stalled MS2109/MS2130 USB audio endpoints without physically unplugging cables; updated `udev/70-ms2109.rules` grants zero-sudo `uaccess` for both MS2109 (`534d:2109`) and MS2130 (`345f:2130` / `534d:2130`) with safe `pkexec` fallback.
+- **Software USB Bus Reset (`boringcapture/hal/usb_reset.py`, `--reset-usb`):** 1-click **Reset USB Capture Card** (`USBDEVFS_RESET` `0x5514`) performs a soft USB bus re-enumeration from the UI or CLI (note: cold-locked MS2109 `hw_ptr=0` audio states still require a physical `5V` USB replug); updated `udev/70-ms2109.rules` grants zero-sudo `uaccess` for both MS2109 (`534d:2109`) and MS2130 (`345f:2130` / `534d:2130`) with safe `pkexec` fallback.
 - **Live Stereo dB Audio Meter:** Real-time `-60 dB → 0 dB` L/R `Gtk.LevelBar` driven by GStreamer `level` (`LGPL`) inside the Audio popover with clipping alert above `-3 dB`.
 - **Virtual Cam Readiness Panel & Background Hub Mode (`--background-hub`):** Shows live status for zero-sudo PipeWire `Video/Source` and legacy `/dev/video*` (`v4l2loopback`) with 1-click `pkexec modprobe v4l2loopback` activation and Chrome PipeWire flag copy helper.
 - **Turnkey `.deb`, AppStream & Systemd Packaging:** Added `packaging/deb/build_deb.sh` (`dpkg-deb` + `SHA256SUMS`), AppStream `io.github.getboring.BoringCapture.metainfo.xml`, `boringcapture-hub.service` user unit, and full `Xvfb` + GStreamer media CI workflow.
