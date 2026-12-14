@@ -104,6 +104,7 @@ def default_settings() -> dict:
         "deinterlace": False,
         "show_hud": False,
         "borderless": False,
+        "background_hub": False,
         "window_w": 1280,
         "window_h": 768,
         "adb_quick_app": "",

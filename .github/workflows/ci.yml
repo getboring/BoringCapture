@@ -12,14 +12,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install validation utilities
-        run: sudo apt-get update && sudo apt-get install -y desktop-file-utils
+      - name: Install GStreamer, GTK4, Xvfb & packaging validation utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gst-plugins-base-1.0 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-gtk4 xvfb desktop-file-utils appstream
 
-      - name: Syntax, package & shell checks
+      - name: Syntax, shell, desktop & AppStream checks
         run: |
           python3 -m compileall -q boringcapture boringcapture.py scripts tests
-          bash -n install.sh uninstall.sh
+          bash -n install.sh uninstall.sh packaging/deb/build_deb.sh
           desktop-file-validate assets/boringcapture.desktop
+          appstreamcli validate --no-net packaging/metainfo/io.github.getboring.BoringCapture.metainfo.xml
 
-      - name: Run standalone, license hygiene & zipapp CI suite
+      - name: Run standalone, license hygiene, headless CLI/SDK & zipapp CI suite
         run: python3 tests/test_ci.py
+
+      - name: Build & inspect native .deb package
+        run: |
+          bash packaging/deb/build_deb.sh
+          dpkg-deb -I dist/boringcapture_*.deb
+          sha256sum -c dist/SHA256SUMS --strict
+
+      - name: Headless GTK4 GUI smoke test under Xvfb
+        run: |
+          xvfb-run -a python3 - <<'PY'
+          import signal, subprocess, sys, time
+          p = subprocess.Popen([sys.executable, "-m", "boringcapture", "--test-pattern", "--hud", "--no-config"])
+          time.sleep(2.5)
+          assert p.poll() is None, f"GUI exited prematurely: {p.returncode}"
+          p.send_signal(signal.SIGTERM)
+          rc = p.wait(timeout=8)
+          assert rc == 0, f"Expected clean SIGTERM exit 0, got {rc}"
+          print("[PASS] Xvfb GTK4 --test-pattern GUI smoke test")
+          PY

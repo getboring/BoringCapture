@@ -54,6 +54,7 @@ def parse_args(argv: list[str] | None = None):
     ap.add_argument("--cpu", action="store_true", help="Force CPU decode instead of VA-API")
     ap.add_argument("--virtual-cam", dest="vcam", action="store_true", default=None, help="Enable PipeWire Virtual Camera + Mic on launch")
     ap.add_argument("--borderless", action="store_true", default=None, help="Start in borderless Picture-in-Picture mode")
+    ap.add_argument("--background-hub", dest="background_hub", action="store_true", default=None, help="Keep PipeWire Virtual Camera Hub alive when window is closed")
     ap.add_argument("--hud", action="store_true", default=None, help="Show live telemetry HUD on launch")
     ap.add_argument("--test-pattern", action="store_true", help="Run with built-in SMPTE color bars (no capture card required)")
     ap.add_argument("--codec-policy", choices=["auto", "royalty-free"], default=None, help="Recording codec policy: auto (HW/OpenH264/VP8/MJPEG + Opus) or royalty-free (VP8/MJPEG + Opus only)")
@@ -68,6 +69,7 @@ def parse_args(argv: list[str] | None = None):
     ap.add_argument("--scan-qr", action="store_true", help="Decode QR/barcodes headlessly (with --snapshot or standalone)")
     ap.add_argument("--record", default=None, metavar="FILE.{mp4,mkv}", help="Record video (+ Opus audio) headlessly and exit")
     ap.add_argument("--duration", type=float, default=5.0, help="Recording duration in seconds for headless --record (default: 5)")
+    ap.add_argument("--reset-usb", default=None, metavar="DEV", help="Reset a USB capture card (/dev/bus/usb/BBB/DDD or /dev/videoX) via USBDEVFS_RESET and exit")
     ap.add_argument("--replace", action="store_true", help="Stop any running instance before launching")
     ap.add_argument("--stop", action="store_true", help="Stop any running BoringCapture instance and exit")
     return ap.parse_args(argv)
@@ -171,6 +173,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.doctor:
         return run_doctor(as_json=args.as_json)
+
+    if args.reset_usb:
+        from .hal.usb_reset import get_usb_dev_path, reset_usb_device_direct
+
+        target = args.reset_usb
+        if target.startswith("/dev/video"):
+            cards = [c for c in discover_capture_cards() if c["dev"] == target]
+            target = get_usb_dev_path(cards[0]) if cards else ""
+        ok, msg = reset_usb_device_direct(target)
+        print(f"[boringcapture] {msg}", flush=True)
+        return 0 if ok else 1
 
     if args.snapshot or (args.scan_qr and not args.headless):
         from .headless import grab_frame_bgra

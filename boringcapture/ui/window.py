@@ -23,6 +23,7 @@ from ..desktop import launch_uri_native
 from ..hal.adb import detect_adb_device, send_adb_async
 from ..hal.audio import find_audio_source, list_audio_sinks
 from ..hal.hid_ms2109 import probe_ms2109_hidraw
+from ..hal.usb_reset import enable_v4l2loopback_via_pkexec, is_v4l2loopback_installed, reset_usb_capture_card
 from ..hal.v4l2 import (
     V4L2_TO_GST_FORMAT,
     discover_capture_cards,
@@ -71,6 +72,8 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             self.cfg["borderless"] = True
         if cli_args.hud is True:
             self.cfg["show_hud"] = True
+        if getattr(cli_args, "background_hub", None) is True:
+            self.cfg["background_hub"] = True
         if getattr(cli_args, "codec_policy", None):
             self.cfg["codec_policy"] = cli_args.codec_policy
 
@@ -697,6 +700,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                 bus = self.apipe.get_bus()
                 if bus is not None:
                     bus.disconnect_by_func(self._on_audio_bus_error)
+                    bus.disconnect_by_func(self._on_audio_level_msg)
             except Exception:
                 pass
         safe_teardown_gst(self.apipe)
@@ -706,6 +710,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self.aqueue = None
         self.arec_valve = None
         self.arec_appsink = None
+        if getattr(self, "level_bar_l", None) is not None:
+            self.level_bar_l.set_value(0.0)
+            self.level_bar_r.set_value(0.0)
+            self.lbl_audio_db.set_label("-∞ dB")
 
     def _refresh_card_and_mode_dropdowns(self):
         self._updating_dropdowns = True
@@ -1183,11 +1191,14 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                 'stream-properties="props,media.class=Audio/Source,node.group=boringcapture-vmic,node.name=boringcapture_mic,node.description=BoringCapture-Mic"'
             )
 
+        level_el = "level name=alevel interval=100000000 post-messages=true ! " if Gst.ElementFactory.find("level") else ""
+
         desc = (
             f'pulsesrc name=psrc device="{src}" buffer-time=40000 latency-time=10000 '
             f'client-name="BoringCapture" ! '
             f'audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! '
             f'{dsp_chain}'
+            f'{level_el}'
             f'tee name=at '
             f'at. ! queue name=aqueue min-threshold-time={delay_ns} max-size-time=400000000 leaky=downstream ! '
             f'volume name=avol volume={vol:.2f} mute={"true" if muted else "false"} ! '
@@ -1208,6 +1219,7 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         bus = pipe.get_bus()
         bus.add_signal_watch()
         bus.connect("message::error", self._on_audio_bus_error)
+        bus.connect("message::element", self._on_audio_level_msg)
         ret = pipe.set_state(Gst.State.PLAYING)
         if ret == Gst.StateChangeReturn.FAILURE:
             safe_teardown_gst(pipe)
@@ -1345,6 +1357,31 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
             out_buf.duration = dur
             csrc.emit("push-buffer", out_buf)
         return Gst.FlowReturn.OK
+
+    def _on_audio_level_msg(self, _bus, msg):
+        """Update live stereo dB LevelBars from GStreamer `level` element messages."""
+        st = msg.get_structure()
+        if st is None or st.get_name() != "level":
+            return
+        try:
+            peaks = list(st.get_value("peak"))
+            if not peaks:
+                return
+            p_l = float(peaks[0])
+            p_r = float(peaks[1] if len(peaks) > 1 else peaks[0])
+            norm_l = max(0.0, min(1.0, (p_l + 60.0) / 60.0))
+            norm_r = max(0.0, min(1.0, (p_r + 60.0) / 60.0))
+            self.level_bar_l.set_value(norm_l)
+            self.level_bar_r.set_value(norm_r)
+            hi = max(p_l, p_r)
+            if hi <= -59.5:
+                self.lbl_audio_db.set_label("-∞ dB")
+            elif hi >= -3.0:
+                self.lbl_audio_db.set_label(f"{hi:.1f} dB (CLIP)")
+            else:
+                self.lbl_audio_db.set_label(f"{hi:.1f} dB")
+        except Exception:
+            pass
 
     def _on_audio_bus_error(self, _bus, msg):
         err, _ = msg.parse_error()
@@ -1556,8 +1593,78 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
     def _on_hud_toggled(self, sw, _pspec):
         show = sw.get_active()
         self.cfg["show_hud"] = show
-        config.save_settings(self.cfg)
+        self._persist_settings()
         self.hud_box.set_visible(show)
+
+    def _on_bg_hub_toggled(self, sw, _pspec):
+        self.cfg["background_hub"] = sw.get_active()
+        self._persist_settings()
+
+    def _refresh_hub_compat(self):
+        pw_ok = bool(Gst.ElementFactory.find("pipewiresink"))
+        vloop = find_v4l2loopback_device()
+        pw_txt = "PipeWire: Ready" if pw_ok else "PipeWire: Missing gstreamer1.0-pipewire"
+        if vloop:
+            vl_txt = f"Legacy V4L2: Active ({vloop})"
+            self.btn_vloop.set_label("Legacy V4L2 Active")
+            self.btn_vloop.set_sensitive(False)
+        elif is_v4l2loopback_installed():
+            vl_txt = "Legacy V4L2: Available (click to enable)"
+            self.btn_vloop.set_label("Enable Legacy V4L2")
+            self.btn_vloop.set_sensitive(True)
+        else:
+            vl_txt = "Legacy V4L2: v4l2loopback-dkms not installed"
+            self.btn_vloop.set_label("Enable Legacy V4L2")
+            self.btn_vloop.set_sensitive(False)
+        self.lbl_hub_compat.set_label(f"{pw_txt}\n{vl_txt}")
+
+    def _on_enable_vloop_clicked(self, *_args):
+        self.btn_vloop.set_sensitive(False)
+        self.show_toast("Enabling Legacy V4L2 Virtual Camera (v4l2loopback)…", timeout=3)
+
+        def _work():
+            ok, msg = enable_v4l2loopback_via_pkexec()
+
+            def _done():
+                self.show_toast(msg, timeout=5)
+                self._refresh_hub_compat()
+                if ok and self.cfg.get("vcam_enabled") and self.vpipe is not None:
+                    w, h, fps, _fmt, _lbl = self._active_mode_tuple()
+                    out_w, out_h = self._output_dimensions(w, h)
+                    self._start_vcam_pipe(out_w, out_h, fps)
+                return False
+
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_copy_pw_flag_clicked(self, *_args):
+        flag_url = "chrome://flags/#enable-webrtc-pipewire-capturer"
+        copied = self._copy_text_to_clipboard_native(flag_url)
+        self.show_toast(f"Copied {flag_url}" if copied else flag_url, timeout=4)
+
+    def _on_reset_usb_clicked(self, *_args):
+        if not self.active_card or self.active_card.get("dev") == "test-pattern":
+            self.show_toast("No physical USB capture card connected")
+            return
+        card = dict(self.active_card)
+        self.btn_audio.popdown()
+        self.show_toast(f"Resetting USB capture card ({card['label']})…", timeout=3)
+        self._teardown_pipelines()
+
+        def _do_reset():
+            ok, msg = reset_usb_capture_card(card, allow_pkexec=True)
+
+            def _done():
+                self.show_toast(msg, timeout=4)
+                self.video_backoff.reset()
+                self.audio_backoff.reset()
+                GLib.timeout_add(1200, lambda: (self._start_or_reconnect(), False)[-1])
+                return False
+
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_do_reset, daemon=True).start()
 
     def _sync_slider_ranges(self, ranges: dict):
         self._updating_sliders = True
@@ -2109,12 +2216,14 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
                 alive = self.audio_alive and (now - self.last_audio_ts) < 2.5
                 vmic_tag = " + Virtual Mic" if self.cfg.get("vcam_enabled") else ""
                 if not alive and self.audio_source_name:
-                    self.lbl_audio_node.set_label("Audio stalled — replug MS2109 USB to reset")
+                    self.lbl_audio_node.set_label("Audio stalled — click 'Reset USB Capture Card' below")
+                    self.btn_reset_usb.add_css_class("suggested-action")
                     audio_state_txt = "stalled"
                 elif alive and self.audio_source_name:
                     short = self.audio_source_name.replace("alsa_input.", "")
                     loc_tag = "local muted" if self.cfg["muted"] else "live"
                     self.lbl_audio_node.set_label(f"Source: {short} ({loc_tag}{vmic_tag})")
+                    self.btn_reset_usb.remove_css_class("suggested-action")
                     audio_state_txt = f"{loc_tag}{vmic_tag}"
 
         if self.recording:
@@ -2191,6 +2300,10 @@ class BoringCaptureWindow(Adw.ApplicationWindow):
         self._teardown_pipelines()
 
     def _on_close_request(self, *_args):
+        if self.cfg.get("background_hub") and self.cfg.get("vcam_enabled") and not self._closed_once:
+            self.set_visible(False)
+            self.show_toast("BoringCapture Hub running in background (run `boringcapture --stop` to quit)")
+            return True
         self.shutdown_clean()
         return False
 

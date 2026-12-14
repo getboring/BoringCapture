@@ -1,0 +1,13 @@
+[Unit]
+Description=BoringCapture Headless Live HDMI Hub (PipeWire Virtual Camera + Mic)
+After=pipewire.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/boringcapture --headless --virtual-cam
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

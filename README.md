@@ -71,6 +71,15 @@ To uninstall cleanly:
 ./uninstall.sh
 ```
 
+### Native `.deb` Package (Ubuntu / Debian & Enterprise Fleets)
+
+Build a turnkey `.deb` package bundling `/usr/bin/boringcapture`, AppStream metadata, MS2109/MS2130 `udev` stability rules, and an optional `boringcapture-hub.service` systemd user unit:
+
+```bash
+bash packaging/deb/build_deb.sh
+sudo apt install ./dist/boringcapture_1.3.0_all.deb
+```
+
 ## System Requirements
 
 Most modern Linux desktops (Ubuntu GNOME, Fedora Workstation, Arch GNOME/KDE) already ship with GTK4, PipeWire, and GStreamer. If anything is missing:

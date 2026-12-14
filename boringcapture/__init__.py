@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """BoringCapture — Standalone GTK4/Libadwaita + GStreamer VA-API Live HDMI Hub."""
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 APP_VERSION = __version__
 APP_ID = "io.github.getboring.BoringCapture"
 

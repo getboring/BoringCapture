@@ -53,7 +53,7 @@ def test_standalone_ast_and_license_hygiene():
                 for g in forbidden_gst:
                     if g in node.value:
                         bad.append(f"{rel}:forbidden-gst:{g}")
-    for extra in ("install.sh", "uninstall.sh", "scripts/build_single_file.py", "tests/test_ci.py", "tests/test_hardware_e2e.py"):
+    for extra in ("install.sh", "uninstall.sh", "scripts/build_single_file.py", "packaging/deb/build_deb.sh", "tests/test_ci.py", "tests/test_hardware_e2e.py"):
         src = open(os.path.join(ROOT, extra), "r", encoding="utf-8").read()
         assert "SPDX-License-Identifier: MIT" in src[:240], f"Missing SPDX MIT header in {extra}"
     assert not bad, f"AST hygiene violations: {bad}"
@@ -107,9 +107,9 @@ def test_import_hygiene_and_x11_env_safety():
 
 def test_cli_fast_paths():
     out = subprocess.check_output([sys.executable, "-m", "boringcapture", "--version"], cwd=ROOT, text=True, timeout=5)
-    assert "BoringCapture 1.2.0" in out, f"Unexpected --version output: {out}"
+    assert "BoringCapture 1.3.0" in out, f"Unexpected --version output: {out}"
     help_out = subprocess.check_output([sys.executable, "-m", "boringcapture", "--help"], cwd=ROOT, text=True, timeout=5)
-    for flag in ("--virtual-cam", "--doctor", "--json", "--borderless", "--test-pattern", "--hud", "--codec-policy", "--no-config", "--output-dir", "--headless", "--snapshot", "--scan-qr", "--record", "--duration"):
+    for flag in ("--virtual-cam", "--doctor", "--json", "--borderless", "--background-hub", "--test-pattern", "--hud", "--codec-policy", "--no-config", "--output-dir", "--headless", "--snapshot", "--scan-qr", "--record", "--duration", "--reset-usb"):
         assert flag in help_out, f"Missing CLI flag {flag} in --help"
     print("[PASS] CLI --version and --help fast-paths")
 
@@ -220,7 +220,7 @@ def test_zipapp_out_of_tree_execution():
         copied = os.path.join(td, "boringcapture")
         shutil.copy2(dist_bin, copied)
         ver = subprocess.check_output([copied, "--version"], cwd=td, text=True, timeout=5)
-        assert "BoringCapture 1.2.0" in ver, ver
+        assert "BoringCapture 1.3.0" in ver, ver
     print("[PASS] Standalone zipapp build & out-of-tree execution")
 
 
@@ -311,6 +311,25 @@ def test_phase2_headless_cli_and_sdk():
     print("[PASS] Display-free headless CLI (--snapshot / --record royalty-free), CaptureSession SDK & 0-audio MKV EOS")
 
 
+def test_phase3_usb_reset_and_packaging_files():
+    from boringcapture.hal.usb_reset import USBDEVFS_RESET, get_usb_dev_path, is_capture_card_usb_path, reset_usb_device_direct
+
+    assert USBDEVFS_RESET == 0x5514
+    assert get_usb_dev_path({"busnum": "1", "devnum": "12"}) == "/dev/bus/usb/001/012"
+    assert get_usb_dev_path({"busnum": "test", "devnum": "0"}) is None
+    assert not is_capture_card_usb_path("/etc/passwd")
+    ok, msg = reset_usb_device_direct("/dev/null")
+    assert not ok and "non-capture" in msg.lower()
+
+    meta = os.path.join(ROOT, "packaging", "metainfo", "io.github.getboring.BoringCapture.metainfo.xml")
+    svc = os.path.join(ROOT, "packaging", "systemd", "boringcapture-hub.service")
+    deb_sh = os.path.join(ROOT, "packaging", "deb", "build_deb.sh")
+    assert os.path.isfile(meta) and "io.github.getboring.BoringCapture" in open(meta, encoding="utf-8").read()
+    assert os.path.isfile(svc) and "--headless --virtual-cam" in open(svc, encoding="utf-8").read()
+    assert os.path.isfile(deb_sh)
+    print("[PASS] Phase 3 USBDEVFS_RESET safety guards & packaging metadata")
+
+
 if __name__ == "__main__":
     test_standalone_ast_and_license_hygiene()
     test_no_hardcoded_personal_paths()
@@ -322,4 +341,5 @@ if __name__ == "__main__":
     test_zipapp_out_of_tree_execution()
     test_phase2_hal_profiles_and_flatness()
     test_phase2_headless_cli_and_sdk()
+    test_phase3_usb_reset_and_packaging_files()
     print("ALL CI CHECKS PASSED!")

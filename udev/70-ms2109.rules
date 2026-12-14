@@ -1,15 +1,24 @@
-# MacroSilicon MS2109 (534d:2109) Linux stability & user-session HID access rules
-# Prevents USB autosuspend from stalling the MS2109 USB audio endpoint and grants
-# active desktop session access to /dev/hidraw for chip telemetry.
+# MacroSilicon MS2109 (534d:2109) & MS2130 (345f:2130 / 534d:2130) Linux stability rules
+# 1. Prevents USB autosuspend from stalling the USB audio endpoint across reboots.
+# 2. Grants active desktop session access to /dev/hidraw for chip telemetry.
+# 3. Grants active desktop session access to /dev/bus/usb for zero-sudo USBDEVFS_RESET recovery.
 #
-# Install & apply immediately:
-#   sudo cp udev/70-ms2109.rules /etc/udev/rules.d/70-ms2109.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=534d --attr-match=idProduct=2109 && sudo udevadm trigger --subsystem-match=hidraw
+# Install & apply immediately (single line):
+#   sudo cp udev/70-ms2109.rules /etc/udev/rules.d/70-ms2109.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=534d && sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=345f && sudo udevadm trigger --subsystem-match=hidraw
 
-# 1. Disable USB autosuspend on the USB device itself
+# --- MS2109 (534d:2109) ---
 ACTION=="add|change|bind", SUBSYSTEM=="usb", ATTR{idVendor}=="534d", ATTR{idProduct}=="2109", TEST=="power/control", ATTR{power/control}="on"
-
-# 2. Re-disable USB autosuspend AFTER uvcvideo binds (uvc_probe() calls usb_enable_autosuspend on boot)
 ACTION=="add|change|bind", SUBSYSTEM=="usb", DRIVER=="uvcvideo", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TEST=="../power/control", ATTR{../power/control}="on"
-
-# 3. Grant active desktop session access to the MS2109 HID interface (sorts before 73-seat-late.rules)
 ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="534d", ATTR{idProduct}=="2109", TAG+="uaccess"
+
+# --- MS2130 USB 3.0 (345f:2130 and 534d:2130) ---
+ACTION=="add|change|bind", SUBSYSTEM=="usb", ATTR{idVendor}=="345f", ATTR{idProduct}=="2130", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add|change|bind", SUBSYSTEM=="usb", DRIVER=="uvcvideo", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="2130", TEST=="../power/control", ATTR{../power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="2130", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="345f", ATTR{idProduct}=="2130", TAG+="uaccess"
+
+ACTION=="add|change|bind", SUBSYSTEM=="usb", ATTR{idVendor}=="534d", ATTR{idProduct}=="2130", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add|change|bind", SUBSYSTEM=="usb", DRIVER=="uvcvideo", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2130", TEST=="../power/control", ATTR{../power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2130", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="534d", ATTR{idProduct}=="2130", TAG+="uaccess"

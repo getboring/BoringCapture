@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.getboring.BoringCapture</id>
+  <name>BoringCapture</name>
+  <summary>Standalone Linux HDMI capture viewer &amp; zero-sudo PipeWire Virtual Camera Hub</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.getboring">
+    <name>getboring</name>
+  </developer>
+  <description>
+    <p>
+      BoringCapture is a lightweight, 100% MIT-licensed native GTK4/Libadwaita HDMI capture card
+      viewer, recorder, and zero-sudo PipeWire Virtual Camera &amp; Virtual Mic hub for Linux.
+    </p>
+    <p>
+      Plug in any USB HDMI capture card (MacroSilicon MS2109/MS2130, Elgato, Magewell, Genki
+      ShadowCast, or UVC adapters) to view with hardware VA-API acceleration, share into Chrome,
+      Meet, Zoom, Discord, or OBS via PipeWire, capture 30-second instant replays, record with
+      GPL-free codecs (H.264/VP8/MJPEG + Opus), scan on-screen QR codes, or run headless in QA
+      racks and Python automation scripts.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.getboring.BoringCapture.desktop</launchable>
+  <url type="homepage">https://github.com/getboring/BoringCapture</url>
+  <url type="bugtracker">https://github.com/getboring/BoringCapture/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>BoringCapture live HDMI viewer with Telemetry HUD</caption>
+      <image>https://raw.githubusercontent.com/getboring/BoringCapture/main/docs/screenshot.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.3.0" date="2026-12-13">
+      <description>
+        <p>Added live stereo dB audio meter, software USBDEVFS_RESET recovery, Virtual Cam readiness &amp; 1-click v4l2loopback bridge, Background Hub mode, and native .deb/AppStream/systemd packaging.</p>
+      </description>
+    </release>
+    <release version="1.2.0" date="2026-12-13" />
+    <release version="1.1.0" date="2026-12-13" />
+    <release version="1.0.1" date="2026-12-13" />
+  </releases>
+</component>
